@@ -848,6 +848,17 @@ The network learns to imitate the best agent of each month (imitation learning).
 - [ ] The ramps follow the actions (1 on the action, 0.5 halfway, 0 at the next action), capped to K candles.
 - [ ] The gains, their mask and the weights follow the definitions above.
 
+### F16 — Training of the network
+
+`tools/train/train.py` (Python, PyTorch CPU and LightGBM) trains a network on the features of F15.
+
+- **Data**: `DATA/<ASSET>/YYYY-MM_features.csv` and the close prices of `YYYY-MM.csv`, several assets; the months of an asset are joined in time order.
+- **Split by month** (train / validation / test), every asset; the inputs are normalised with the mean / std of the training rows only (clipped to ±5).
+- **Baseline**: LightGBM, one model per target on the current candle (weighted; gains masked).
+- **TCN**: causal dilated convolutions over the last W candles → 3 ramp logits and 2 gains. Loss: soft binary cross-entropy on the ramps + Huber on the gains (scaled, masked), each candle weighted by `weight` (F15); AdamW, early stopping on the validation loss.
+- **Evaluation** on the test months: MAE and correlation per target; for each action, recall and precision of the peaks (prediction above the threshold within ±2 candles of a true action); sign accuracy of the gains; **backtest**: the model trades with its own position (the position inputs are recomputed at each candle): flat → open when the ramp exceeds the threshold and the predicted gain exceeds `--min-gain`; in position → close when `p_close` exceeds the threshold; price returns × leverage, fees per open and close; against buy and hold and 50 random traders.
+- **Output**: `report.json` (settings, metrics, backtests), `tcn.pt`, `norm.npz`.
+
 ## 8. Interfaces
 - **Configuration**: none. Rules are defined in Rust code (`main.rs` or a `rules` module). Changing rules requires a rebuild.
 - **CLI**: to be defined (at least: start the bot).

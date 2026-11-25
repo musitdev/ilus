@@ -493,6 +493,7 @@ crates/agent/              the multi-rule agent
   tests/data/           test data (Binance SOL/USDT 15m candles, CSV)
 tools/news/                Python: past news (GDELT, CoinDesk, Hugging Face) scored by Laya
 tools/dataset/             build_2024.sh: training data of several assets (2024)
+tools/train/               Python: the network (LightGBM baseline, TCN), evaluation and backtest
 crates/select/             evolutionary search of agent genomes
   src/lib.rs            evolve: the genetic algorithm, history
   src/rng.rs            deterministic random generator (SplitMix64)
