@@ -20,6 +20,7 @@ pub mod account;
 pub mod candles;
 pub mod dataset;
 pub mod decision;
+pub mod features;
 pub mod genome;
 pub mod news;
 pub mod simulate;

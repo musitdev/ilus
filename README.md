@@ -344,7 +344,9 @@ settings (leverage, fee):
 
 **`export_months`** (crate `select`): the training data of the network. Per
 month, the best agent evolved on that month; the month's candles labelled
-with its actions (`buy`, `sell`, `close_*`) and position, its trades, and a
+with its actions (`buy`, `sell`, `close_*`) and position, its trades, the
+network's features (`YYYY-MM_features.csv`: 36 inputs computed from the past
+only, the open / close ramps, the gains and weights; `--ramp K`), and a
 summary (`months.csv`: score, gain, margin over the best random trader,
 genome):
 
@@ -470,6 +472,7 @@ crates/agent/              the multi-rule agent
   src/candles.rs        candles: fetch from Binance once, CSV read / write
   src/dataset.rs        candles labelled with an agent's trades (training data)
   src/news.rs           news scores (Laya): CSV, NewsFeed transformer, NewsVoter
+  src/features.rs       network inputs (past only) and targets (ramps, gains, weights)
   src/genome.rs         genome (34 genes) <-> AgentParams
   src/simulate.rs       simulate: the fitness of a genome
   examples/backtest_agent.rs  test agent on the futures simulation

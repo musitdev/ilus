@@ -7,12 +7,14 @@
 //! - the best of N random traders (N = the genomes evaluated) gives the
 //!   margin of the agent over luck (recorded, not a filter);
 //! - write `OUT/YYYY-MM.csv` (the month's candles labelled with the agent's
-//!   actions and position), `OUT/YYYY-MM_events.csv` (its trades), and a
-//!   line of `OUT/months.csv` (scores, margin, genome, parameters).
+//!   actions and position), `OUT/YYYY-MM_events.csv` (its trades),
+//!   `OUT/YYYY-MM_features.csv` (the network's inputs and targets, F15;
+//!   `--ramp K` candles, 0: whole segments) and a line of `OUT/months.csv`
+//!   (scores, margin, genome, parameters).
 //!
 //! `cargo run --release -p select --example export_months -- --candles year.csv
 //! [--news scores.csv] [--out dataset] [--months 12] [--start 2025-11-01] [--population 32]
-//! [--generations 30] [--leverage 2] [--fee 0.05]`
+//! [--generations 30] [--leverage 2] [--fee 0.05] [--ramp 8]`
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -20,10 +22,12 @@ use std::path::PathBuf;
 use agent::account::AccountParams;
 use agent::candles::from_csv;
 use agent::dataset::{events_csv, label, to_csv};
+use agent::features::{TargetParams, features, to_csv as features_csv};
 use agent::genome::GENES;
 use agent::news::read_scores;
 use agent::simulate::SimConfig;
 use chrono::{DateTime, Months, NaiveDate, Utc};
+use rust_decimal::prelude::ToPrimitive;
 use rust_decimal_macros::dec;
 use select::EvolveConfig;
 use select::month::{best_random, evolve_month, positions};
@@ -49,6 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         stop_pct: None,
         fee_pct: dec!(0.05),
     };
+    let mut target = TargetParams::default();
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let v = args.next().ok_or(format!("{flag} needs a value"))?;
@@ -62,6 +67,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--generations" => evolve_cfg.generations = v.parse()?,
             "--leverage" => account.leverage = v.parse()?,
             "--fee" => account.fee_pct = v.parse()?,
+            "--ramp" => {
+                let k: usize = v.parse()?;
+                target.ramp = (k > 0).then_some(k);
+            }
             _ => return Err(format!("unknown option {flag}").into()),
         }
     }
@@ -122,6 +131,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             out.join(format!("{name}_events.csv")),
             events_csv(&a.events),
         )?;
+        let rows = features(
+            &candles,
+            &news,
+            &a.events,
+            from,
+            to,
+            &TargetParams {
+                fee_pct: account.fee_pct.to_f64().unwrap_or(0.05),
+                ..target
+            },
+        )?;
+        std::fs::write(
+            out.join(format!("{name}_features.csv")),
+            features_csv(&rows),
+        )?;
 
         let _ = write!(
             summary,
@@ -152,7 +176,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     std::fs::write(out.join("months.csv"), summary)?;
     println!(
-        "\nWritten to {}: months.csv, YYYY-MM.csv (labelled candles), YYYY-MM_events.csv",
+        "\nWritten to {}: months.csv, YYYY-MM.csv (labelled candles), YYYY-MM_events.csv, YYYY-MM_features.csv",
         out.display()
     );
     Ok(())

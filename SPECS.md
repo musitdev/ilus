@@ -824,6 +824,28 @@ News can move the price (SEC, interest rates, US economy, ETF flows, hacks...). 
 - [ ] The voter opens, revokes and exits on the net sentiment of the relevant news of its window.
 - [ ] In a simulation, a relevant news item opens a position at the close of the candle it was published in; an irrelevant one or no news opens nothing.
 
+### F15 — Training features of the network
+
+The network learns to imitate the best agent of each month (imitation learning). Its inputs and targets are computed per 15m candle by `agent::features` (Rust: the live bot will use the same code, so no gap between training and serving), written by `export_months` to `OUT/YYYY-MM_features.csv`. Values are `f64` (network inputs and targets, not prices).
+
+**Inputs** (36, **past only**: the value at a candle does not change when later candles or news change):
+- price: log returns over 1, 4, 16, 96 candles; body, upper / lower wick and range in % of the open; volatility (mean absolute return over 96 candles);
+- volume: log(volume / mean of the 20 and of the 96 previous candles);
+- indicators: RSI 14 / 100; distance of the close to the EMA 9, 21, 50, 200; EMA 21 slope over 4 candles; OBV minus its EMA 20 and OBV change over 16 candles, both per candle of mean volume;
+- time: hour, weekday and day of the year as cyclic (sin, cos) pairs; weekend; US session (13:30 – 20:00 UTC, weekdays). The year itself is not an input (it would not generalise);
+- news (F14, relevance ≥ 0.5): count and net sentiment of the candle, decayed net sentiment (half-lives 16 and 96 candles);
+- current trade (of the agent, before the decision at the close of the candle): flat / long / short, unrealised P&L (price), log(1 + candles since the entry, or since the last close when flat).
+
+**Targets** (7):
+- `p_open_buy`, `p_open_sell`, `p_close`: **linear ramps between consecutive actions**. An open is 1 on its candle and falls linearly to 0 at the close of its trade; before it, it rises from 0 at the previous close. A close is 0 at the open of its trade, 1 on its candle, then falls to 0 at the next open. With `--ramp K` (default 8 candles) a ramp lasts at most K candles (0 beyond); `--ramp 0`: the whole segments (then open + close = 1 inside a trade).
+- `gain_long`, `gain_short`: the price gain in % (minus the fees of an open and a close) of a trade opened at this close and closed at the agent's next close; `gain_mask` = 0 when there is no later close.
+- `weight`: weight of the candle in the loss, `1 + g / 5` clamped to [0.1, 5], `g` the gain (%) of the agent trade the candle belongs to (or of the next trade when flat; 1 after the last trade): profitable trades weigh more, losing ones little.
+
+**Acceptance criteria**
+- [ ] The inputs at a candle do not depend on later candles or news.
+- [ ] The ramps follow the actions (1 on the action, 0.5 halfway, 0 at the next action), capped to K candles.
+- [ ] The gains, their mask and the weights follow the definitions above.
+
 ## 8. Interfaces
 - **Configuration**: none. Rules are defined in Rust code (`main.rs` or a `rules` module). Changing rules requires a rebuild.
 - **CLI**: to be defined (at least: start the bot).
