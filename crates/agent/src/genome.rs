@@ -18,6 +18,7 @@ use rust_decimal_macros::dec;
 
 use crate::Weights;
 use crate::decision::DecisionParams;
+use crate::news::NewsParams;
 
 /// One gene: its name and the range it maps to.
 #[derive(Debug, Clone, Copy)]
@@ -45,7 +46,7 @@ const W: (Decimal, Decimal, Decimal) = (dec!(0), dec!(5), dec!(0.25));
 const T: (Decimal, Decimal, Decimal) = (dec!(0.25), dec!(10), dec!(0.25));
 
 /// The genes, in genome order.
-pub const GENES: [Gene; 29] = [
+pub const GENES: [Gene; 34] = [
     // Weights (open / exit) of the seven rules.
     gene("div15.open_weight", W.0, W.1, W.2),
     gene("div15.exit_weight", W.0, W.1, W.2),
@@ -82,6 +83,12 @@ pub const GENES: [Gene; 29] = [
     // OBV: EMA period of the cross, lookahead of the divergence.
     gene("obv_cross.ema", dec!(5), dec!(100), dec!(1)),
     gene("obv_div.lookahead", dec!(1), dec!(6), dec!(1)),
+    // News (Laya scores): weights, minimum relevance, window, threshold.
+    gene("news.open_weight", W.0, W.1, W.2),
+    gene("news.exit_weight", W.0, W.1, W.2),
+    gene("news.min_relevance", dec!(0.3), dec!(0.95), dec!(0.05)),
+    gene("news.window", dec!(1), dec!(32), dec!(1)),
+    gene("news.threshold", dec!(0.1), dec!(3), dec!(0.1)),
 ];
 
 /// Number of genes.
@@ -139,6 +146,10 @@ pub struct AgentParams {
     pub obv_ema: usize,
     /// Lookahead of the OBV divergence.
     pub obv_lookahead: usize,
+    /// News weights.
+    pub news: Weights,
+    /// News rule parameters.
+    pub news_rule: NewsParams,
 }
 
 /// Why a genome cannot be decoded.
@@ -242,6 +253,12 @@ impl AgentParams {
             spike_factor: v[26],
             obv_ema: count(v[27]),
             obv_lookahead: count(v[28]),
+            news: w(29),
+            news_rule: NewsParams {
+                min_relevance: v[31],
+                window: count(v[32]),
+                threshold: v[33],
+            },
         })
     }
 
@@ -287,6 +304,11 @@ impl AgentParams {
             self.spike_factor,
             d(self.obv_ema),
             d(self.obv_lookahead),
+            self.news.open,
+            self.news.exit,
+            self.news_rule.min_relevance,
+            d(self.news_rule.window),
+            self.news_rule.threshold,
         ])
         .collect();
         GENES.iter().zip(values).map(|(g, v)| g.encode(v)).collect()
@@ -306,7 +328,8 @@ impl fmt::Display for AgentParams {
             f,
             "weights open/exit: div15 {}, ema {}, trend {}, patterns {}, spike {}, obv cross {}, obv div {}; \
              thresholds open {} exit {}; div15 {}; EMA {}/{}; trend EMA {}; stop {}%; \
-             spike {} x {}; OBV EMA {}, OBV lookahead {}",
+             spike {} x {}; OBV EMA {}, OBV lookahead {}; \
+             news {} (relevance >= {}, {} candles, threshold {})",
             w(&self.div15),
             w(&self.ema),
             w(&self.trend),
@@ -324,7 +347,11 @@ impl fmt::Display for AgentParams {
             self.spike_period,
             self.spike_factor.normalize(),
             self.obv_ema,
-            self.obv_lookahead
+            self.obv_lookahead,
+            w(&self.news),
+            self.news_rule.min_relevance.normalize(),
+            self.news_rule.window,
+            self.news_rule.threshold.normalize()
         )
     }
 }
@@ -351,6 +378,8 @@ mod tests {
         assert_eq!(max.div15_rule.lookahead, 6);
         assert_eq!((max.spike_period, max.spike_factor), (100, dec!(5)));
         assert_eq!((max.obv_ema, max.obv_lookahead), (100, 6));
+        assert_eq!(max.news_rule.window, 32);
+        assert_eq!(max.news_rule.threshold, dec!(3));
         assert_eq!(
             (max.ema_fast, max.ema_slow, max.trend_period),
             (50, 200, 300)

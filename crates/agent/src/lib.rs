@@ -21,6 +21,7 @@ pub mod candles;
 pub mod dataset;
 pub mod decision;
 pub mod genome;
+pub mod news;
 pub mod simulate;
 pub mod voters;
 

@@ -9,11 +9,12 @@
 //! - all rules: evolution with the seven rules.
 //!
 //! `cargo run --release -p select --example compare_months -- --candles year.csv
-//! [--months 12] [--start 2025-11-01] [--population 32] [--generations 30]
+//! [--news scores.csv] [--months 12] [--start 2025-11-01] [--population 32] [--generations 30]
 //! [--leverage 2] [--fee 0.05]`
 
 use agent::account::AccountParams;
 use agent::candles::from_csv;
+use agent::news::read_scores;
 use agent::simulate::SimConfig;
 use chrono::{DateTime, Months, NaiveDate, Utc};
 use rust_decimal::Decimal;
@@ -24,6 +25,7 @@ use select::score::Activity;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut candles_file = None::<String>;
+    let mut news_file = None::<String>;
     let mut months = 12u32;
     let mut start = NaiveDate::from_ymd_opt(2025, 11, 1).ok_or("date")?;
     let mut evolve_cfg = EvolveConfig {
@@ -44,6 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let v = args.next().ok_or(format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--candles" => candles_file = Some(v),
+            "--news" => news_file = Some(v),
             "--months" => months = v.parse()?,
             "--start" => start = NaiveDate::parse_from_str(&v, "%Y-%m-%d")?,
             "--population" => evolve_cfg.population = v.parse()?,
@@ -56,11 +59,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let candles = from_csv(&std::fs::read_to_string(
         candles_file.ok_or("--candles file.csv needed (see evolve --save)")?,
     )?)?;
+    let news = match &news_file {
+        Some(f) => read_scores(&std::fs::read_to_string(f)?)?,
+        None => Vec::new(),
+    };
     let start: DateTime<Utc> = start.and_hms_opt(0, 0, 0).ok_or("date")?.and_utc();
     let activity = Activity::default();
-    // Weights of every rule but the 15m divergence (genes 2..14): 0 for
-    // "divergence only".
-    let div_only: Vec<usize> = (2..14).collect();
+    // Weights of every rule but the 15m divergence (genes 2..14 and the
+    // news weights 29, 30): 0 for "divergence only".
+    let div_only: Vec<usize> = (2..14).chain([29, 30]).collect();
 
     println!(
         "Per month: best of N random traders vs evolution ({} agents x {} generations), {}x, fee {}%",
@@ -94,8 +101,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             seed: u64::from(k) + 1,
             ..evolve_cfg
         };
-        let all = evolve_month(&candles, &cfg, &ecfg, &activity, &[])?;
-        let div = evolve_month(&candles, &cfg, &ecfg, &activity, &div_only)?;
+        let all = evolve_month(&candles, &news, &cfg, &ecfg, &activity, &[])?;
+        let div = evolve_month(&candles, &news, &cfg, &ecfg, &activity, &div_only)?;
         let (rand, mean) = best_random(
             &candles,
             from,

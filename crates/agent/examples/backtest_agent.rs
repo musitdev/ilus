@@ -21,6 +21,7 @@ use agent::Weights;
 use agent::account::{AccountParams, EventKind};
 use agent::decision::DecisionParams;
 use agent::genome::{AgentParams, DivergenceGenes, GENOME_LEN};
+use agent::news::NewsParams;
 use agent::simulate::{SimConfig, history_needed, simulate_params};
 use chrono::{Days, Utc};
 use rust_decimal::Decimal;
@@ -58,6 +59,13 @@ fn hand_params() -> AgentParams {
         spike_factor: dec!(3),
         obv_ema: 20,
         obv_lookahead: 3,
+        // No news in this example: the news rule does not vote.
+        news: w(dec!(0), dec!(0)),
+        news_rule: NewsParams {
+            min_relevance: dec!(0.6),
+            window: 8,
+            threshold: dec!(1),
+        },
     }
 }
 

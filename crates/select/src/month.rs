@@ -3,7 +3,8 @@
 
 use agent::account::{AccountParams, AccountSummary, EventKind};
 use agent::genome::GENOME_LEN;
-use agent::simulate::{SimConfig, SimResult, simulate};
+use agent::news::NewsScore;
+use agent::simulate::{SimConfig, SimResult, simulate_with_news};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -40,10 +41,12 @@ pub struct MonthBest {
     pub evaluations: usize,
 }
 
-/// Evolve the agents on `[cfg.from, cfg.to)` with the month score; genes of
+/// Evolve the agents on `[cfg.from, cfg.to)` with the month score (with the
+/// scored `news`, empty for none); genes of
 /// `mask` are forced to 0 (e.g. the weights of unused rules).
 pub fn evolve_month(
     candles: &[Candle],
+    news: &[NewsScore],
     cfg: &SimConfig,
     evolve_cfg: &EvolveConfig,
     activity: &Activity,
@@ -63,7 +66,8 @@ pub fn evolve_month(
         GENOME_LEN,
         evolve_cfg,
         |genome: &[f64]| -> Result<Score, String> {
-            let r = simulate(&masked(genome), candles, cfg).map_err(|e| e.to_string())?;
+            let r = simulate_with_news(&masked(genome), candles, news, cfg)
+                .map_err(|e| e.to_string())?;
             Ok(Score {
                 fitness: period_score(r.gain_pct(), positions(&r.account), d, activity),
                 details: Vec::new(),
@@ -72,7 +76,7 @@ pub fn evolve_month(
     )?;
     let best = report.population.first().ok_or("empty population")?;
     let genome = masked(&best.genome);
-    let result = simulate(&genome, candles, cfg).map_err(|e| e.to_string())?;
+    let result = simulate_with_news(&genome, candles, news, cfg).map_err(|e| e.to_string())?;
     Ok(MonthBest {
         genome,
         score: best.score.fitness,

@@ -11,7 +11,7 @@
 //!   line of `OUT/months.csv` (scores, margin, genome, parameters).
 //!
 //! `cargo run --release -p select --example export_months -- --candles year.csv
-//! [--out dataset] [--months 12] [--start 2025-11-01] [--population 32]
+//! [--news scores.csv] [--out dataset] [--months 12] [--start 2025-11-01] [--population 32]
 //! [--generations 30] [--leverage 2] [--fee 0.05]`
 
 use std::fmt::Write as _;
@@ -21,6 +21,7 @@ use agent::account::AccountParams;
 use agent::candles::from_csv;
 use agent::dataset::{events_csv, label, to_csv};
 use agent::genome::GENES;
+use agent::news::read_scores;
 use agent::simulate::SimConfig;
 use chrono::{DateTime, Months, NaiveDate, Utc};
 use rust_decimal_macros::dec;
@@ -31,6 +32,7 @@ use trading::candle::Candle;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut candles_file = None::<String>;
+    let mut news_file = None::<String>;
     let mut out = PathBuf::from("dataset");
     let mut months = 12u32;
     let mut start = NaiveDate::from_ymd_opt(2025, 11, 1).ok_or("date")?;
@@ -52,6 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let v = args.next().ok_or(format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--candles" => candles_file = Some(v),
+            "--news" => news_file = Some(v),
             "--out" => out = PathBuf::from(v),
             "--months" => months = v.parse()?,
             "--start" => start = NaiveDate::parse_from_str(&v, "%Y-%m-%d")?,
@@ -65,6 +68,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let candles = from_csv(&std::fs::read_to_string(
         candles_file.ok_or("--candles file.csv needed (see evolve --save)")?,
     )?)?;
+    let news = match &news_file {
+        Some(f) => read_scores(&std::fs::read_to_string(f)?)?,
+        None => Vec::new(),
+    };
     let start: DateTime<Utc> = start.and_hms_opt(0, 0, 0).ok_or("date")?.and_utc();
     let activity = Activity::default();
     std::fs::create_dir_all(&out)?;
@@ -89,7 +96,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             seed: u64::from(k) + 1,
             ..evolve_cfg
         };
-        let best = evolve_month(&candles, &cfg, &ecfg, &activity, &[])?;
+        let best = evolve_month(&candles, &news, &cfg, &ecfg, &activity, &[])?;
         let (rand, _) = best_random(
             &candles,
             from,
