@@ -354,6 +354,16 @@ genome):
 cargo run --release -p select --example export_months -- --candles year.csv --out dataset
 ```
 
+**Training data on several assets** (`tools/dataset/build_2024.sh`): SOL,
+BTC, NEAR, SUI and XLM, the 12 months of 2024 each (candles fetched once by
+the `fetch_candles` example, news for every asset, only the market-moving
+ones for the assets other than SOL):
+
+```sh
+tools/dataset/build_2024.sh                  # every asset, with the news scores
+ASSETS="BTC SUI" NEWS=none tools/dataset/build_2024.sh
+```
+
 **`compare_months`** (crate `select`): per month, the best of N random
 traders vs the best agent evolved with the 15m divergence only and with all
 the rules (same score, same number of tries):
@@ -482,6 +492,7 @@ crates/agent/              the multi-rule agent
   tests/simulate.rs     simulations on the same candles: accounting, determinism, errors
   tests/data/           test data (Binance SOL/USDT 15m candles, CSV)
 tools/news/                Python: past news (GDELT, CoinDesk, Hugging Face) scored by Laya
+tools/dataset/             build_2024.sh: training data of several assets (2024)
 crates/select/             evolutionary search of agent genomes
   src/lib.rs            evolve: the genetic algorithm, history
   src/rng.rs            deterministic random generator (SplitMix64)

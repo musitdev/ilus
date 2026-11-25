@@ -841,6 +841,8 @@ The network learns to imitate the best agent of each month (imitation learning).
 - `gain_long`, `gain_short`: the price gain in % (minus the fees of an open and a close) of a trade opened at this close and closed at the agent's next close; `gain_mask` = 0 when there is no later close.
 - `weight`: weight of the candle in the loss, `1 + g / 5` clamped to [0.1, 5], `g` the gain (%) of the agent trade the candle belongs to (or of the next trade when flat; 1 after the last trade): profitable trades weigh more, losing ones little.
 
+**Several assets.** Assets that move like SOL (high-beta crypto: BTC, NEAR, SUI, XLM) multiply the training examples; the features are normalised (returns, ratios, distances in %), so the price scale does not matter. For an asset other than SOL, the relevance of a news item is its market-moving probability only (`export_months --market-news-only`): the Solana news are noise for it. `tools/dataset/build_2024.sh` fetches the 15m candles of each asset (example `fetch_candles`; December 2023 warms the indicators up) and exports the 12 months of 2024 per asset to `data/dataset-2024/<ASSET>/`.
+
 **Acceptance criteria**
 - [ ] The inputs at a candle do not depend on later candles or news.
 - [ ] The ramps follow the actions (1 on the action, 0.5 halfway, 0 at the next action), capped to K candles.

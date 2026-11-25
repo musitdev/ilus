@@ -14,7 +14,10 @@
 //!
 //! `cargo run --release -p select --example export_months -- --candles year.csv
 //! [--news scores.csv] [--out dataset] [--months 12] [--start 2025-11-01] [--population 32]
-//! [--generations 30] [--leverage 2] [--fee 0.05] [--ramp 8]`
+//! [--generations 30] [--leverage 2] [--fee 0.05] [--ramp 8] [--market-news-only]`
+//!
+//! `--market-news-only`: for another asset than SOL, the relevance of a news
+//! item is its market-moving probability only (the Solana news are noise).
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -27,6 +30,7 @@ use agent::genome::GENES;
 use agent::news::read_scores;
 use agent::simulate::SimConfig;
 use chrono::{DateTime, Months, NaiveDate, Utc};
+use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal_macros::dec;
 use select::EvolveConfig;
@@ -54,8 +58,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fee_pct: dec!(0.05),
     };
     let mut target = TargetParams::default();
+    let mut market_news_only = false;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
+        if flag == "--market-news-only" {
+            market_news_only = true;
+            continue;
+        }
         let v = args.next().ok_or(format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--candles" => candles_file = Some(v),
@@ -77,10 +86,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let candles = from_csv(&std::fs::read_to_string(
         candles_file.ok_or("--candles file.csv needed (see evolve --save)")?,
     )?)?;
-    let news = match &news_file {
+    let mut news = match &news_file {
         Some(f) => read_scores(&std::fs::read_to_string(f)?)?,
         None => Vec::new(),
     };
+    if market_news_only {
+        // Another asset than SOL: the Solana news are noise, only the
+        // market-moving probability counts as relevance.
+        for n in &mut news {
+            n.about_solana = Decimal::ZERO;
+        }
+    }
     let start: DateTime<Utc> = start.and_hms_opt(0, 0, 0).ok_or("date")?.and_utc();
     let activity = Activity::default();
     std::fs::create_dir_all(&out)?;
