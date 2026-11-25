@@ -1,0 +1,2 @@
+# Python tools of ilus (tools/news): news history and Laya scoring.
+laya==0.5.4

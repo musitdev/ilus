@@ -1,0 +1,20 @@
+{
+  "about_solana": {
+    "type": "noul",
+    "instructions": "Is this news about Solana, the Solana blockchain, the SOL token, a Solana ETF, or a project built on Solana?"
+  },
+  "direction": {
+    "type": "choice",
+    "instructions": "For a crypto trader holding SOL: is this news good, bad or irrelevant for the SOL price?",
+    "criteria": {
+      "bullish": "good news: ETF approval, adoption, partnership, listing, institutional buying, upgrade, rising demand",
+      "bearish": "bad news: hack, exploit, network outage, lawsuit, ban, delisting, large selling, regulation against crypto",
+      "neutral": "no clear effect: general commentary, price predictions, unrelated topics, advertising"
+    }
+  },
+  "magnitude": {
+    "type": "score",
+    "instructions": "How strongly could this news move the SOL price?",
+    "criteria": ["negligible", "moderate", "strong"]
+  }
+}
