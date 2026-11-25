@@ -4,6 +4,7 @@
 Input: the JSON lines of fetch_news.py. Questions: questions.json (typed Laya
 questions, editable). Output CSV, one line per news item, sorted by time:
   time_ms, id, source, domain, title,
+  market_moving           probability that it can move the whole crypto market,
   about_solana            probability that it concerns Solana,
   direction               bullish / bearish / neutral (the most probable),
   p_bullish, p_bearish, p_neutral,
@@ -22,7 +23,7 @@ import sys
 import time
 
 FIELDS = [
-    "time_ms", "id", "source", "domain", "title", "about_solana", "direction",
+    "time_ms", "id", "source", "domain", "title", "market_moving", "about_solana", "direction",
     "p_bullish", "p_bearish", "p_neutral", "magnitude", "direction_confidence",
 ]
 
@@ -38,7 +39,8 @@ def main():
     p.add_argument("--news", default="data/news.jsonl")
     p.add_argument("--out", default="data/scores.csv")
     p.add_argument("--questions", default=os.path.join(os.path.dirname(__file__), "questions.json"))
-    p.add_argument("--max-body", type=int, default=1500, help="characters of the body read")
+    p.add_argument("--max-body", type=int, default=300, help="characters of the body read")
+    p.add_argument("--threads", type=int, default=16, help="CPU threads (physical cores)")
     p.add_argument("--limit", type=int, default=0, help="score at most N news (0: all)")
     a = p.parse_args()
 
@@ -56,6 +58,9 @@ def main():
         todo = todo[: a.limit]
     print(f"{len(news)} news, {len(rows)} already scored, {len(todo)} to score", file=sys.stderr)
 
+    import torch
+
+    torch.set_num_threads(a.threads)
     from laya import Router  # loaded only when there is work
 
     router = Router()
@@ -79,6 +84,7 @@ def main():
             "source": n["source"],
             "domain": n.get("domain", ""),
             "title": n["title"],
+            "market_moving": round(ans["market_moving"]["noul"], 4),
             "about_solana": round(ans["about_solana"]["noul"], 4),
             "direction": d["choice"],
             "p_bullish": round(d["probabilities"]["bullish"], 4),
@@ -90,7 +96,8 @@ def main():
         if i % 200 == 0:
             save()
             rate = i / (time.time() - t0)
-            print(f"  {i}/{len(todo)} ({rate:.1f} news/s)", file=sys.stderr)
+            left = (len(todo) - i) / rate / 3600
+            print(f"  {i}/{len(todo)} ({rate:.2f} news/s, {left:.1f} h left)", file=sys.stderr, flush=True)
     save()
     print(f"{len(rows)} scores in {a.out}", file=sys.stderr)
 

@@ -1,20 +1,24 @@
 {
+  "market_moving": {
+    "type": "noul",
+    "instructions": "Could this news move the whole crypto market, including SOL? For example: SEC or other regulation, court decisions, US interest rates, Fed, inflation, jobs, US economy, spot ETF approvals or flows, major exchange news, large hacks."
+  },
   "about_solana": {
     "type": "noul",
     "instructions": "Is this news about Solana, the Solana blockchain, the SOL token, a Solana ETF, or a project built on Solana?"
   },
   "direction": {
     "type": "choice",
-    "instructions": "For a crypto trader holding SOL: is this news good, bad or irrelevant for the SOL price?",
+    "instructions": "For a crypto trader holding SOL (crypto prices move together): is this news good, bad or irrelevant for the price?",
     "criteria": {
-      "bullish": "good news: ETF approval, adoption, partnership, listing, institutional buying, upgrade, rising demand",
-      "bearish": "bad news: hack, exploit, network outage, lawsuit, ban, delisting, large selling, regulation against crypto",
-      "neutral": "no clear effect: general commentary, price predictions, unrelated topics, advertising"
+      "bullish": "good news: rate cut, lower inflation, ETF approval or inflows, favourable court ruling or regulation, adoption, partnership, listing, institutional buying, upgrade",
+      "bearish": "bad news: rate hike, higher inflation, strong dollar, recession fears, SEC lawsuit or crackdown, ban, ETF outflows, hack, exploit, network outage, delisting, large selling",
+      "neutral": "no clear effect: general commentary, price predictions, technical analysis, unrelated topics, advertising"
     }
   },
   "magnitude": {
     "type": "score",
-    "instructions": "How strongly could this news move the SOL price?",
+    "instructions": "How strongly could this news move the price?",
     "criteria": ["negligible", "moderate", "strong"]
   }
 }
