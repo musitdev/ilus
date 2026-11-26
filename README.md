@@ -516,6 +516,7 @@ crates/select/             evolutionary search of agent genomes
   examples/compare_months.rs  per month: random traders vs evolved agents
   examples/export_months.rs   training data: labelled candles per month
   examples/neuro.rs     neuroevolution of the decision network on many assets and months
+  examples/unseen.rs    every agent type on a period none of them was trained on
 ```
 
 ---

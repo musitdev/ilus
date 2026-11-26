@@ -31,6 +31,9 @@ def main():
     p.add_argument("--close-tops", default="2,5,10,20,30", help="q_close values (%%)")
     p.add_argument("--min-gain", type=float, default=None, help="minimum predicted gain (%%)")
     p.add_argument("--stop", type=float, default=None, help="stop-loss %% (default: the run's, else 3)")
+    p.add_argument("--assets", default=None, help="assets (default: the run's)")
+    p.add_argument("--val", default=None, help="validation months FIRST:LAST (default: the run's)")
+    p.add_argument("--test", default=None, help="test months FIRST:LAST (default: the run's)")
     p.add_argument("--threads", type=int, default=16)
     b = p.parse_args()
 
@@ -44,6 +47,12 @@ def main():
         a.min_gain = b.min_gain
     a.stop = b.stop if b.stop is not None else getattr(a, "stop", 3.0)
     splits = {k: tuple(v) for k, v in rep["splits"].items()}
+    if b.val:
+        splits["val"] = tuple(b.val.split(":"))
+    if b.test:
+        splits["test"] = tuple(b.test.split(":"))
+    if b.assets:
+        a.assets = b.assets
     in_split = lambda m, k: splits[k][0] <= m <= splits[k][1]
     cols = rep["inputs"]
     nz = np.load(os.path.join(b.run, "norm.npz"))

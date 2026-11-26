@@ -876,6 +876,10 @@ A small network replaces the weighted sum of the decision condition (F9): the ru
 
 **First result** (7 assets, train 2024-01 .. 09, network 37 → 16 → 4, 64 × 60 generations): mean gain on the unseen test months (2024-11, 12) +41.0 % for the network, −19.0 % for the common weighted agent, +102.9 % for buy and hold; validation (2024-10) −8.3 %, −20.9 %, −2.7 %. The network generalises better than the weighted sum but mostly follows the rises (it gains in November, loses in December).
 
+**Example `unseen`**: every agent type on a period none of them was trained on (one asset, a list of months), the whole period in one simulation and month by month: buy and hold, random traders (mean and best of 50, stop 3 %), the hand-written agent, the best agents of each month of a dataset applied to the new period (their mean and the last one), the common weighted agent and the network of a `neuro` run. `tools/train/backtest.py --data --assets --val --test` runs a trained TCN on such a period.
+
+**Unseen test** (SOL, 2025-01 .. 04, never used for training, no news available): buy and hold −44.1 %, random traders −34.1 % (mean of 50), TCN −37.9 %, mean of the 11 best agents of 2024 −66.7 %, hand-written agent −76.6 %, common weighted agent −81.4 %, neural network −89.6 %; the best agent evolved on each month itself (hindsight) +214 % to +411 % per month. No agent beats the random traders on average: the good result of the network on 2024-11 .. 12 came from a strongly rising market.
+
 **Acceptance criteria**
 - [ ] The genome maps to the weights as specified; a wrong length or NaN is an error.
 - [ ] The decision acts on the ballots of the previous candle and ignores the actions that do not fit the position.
