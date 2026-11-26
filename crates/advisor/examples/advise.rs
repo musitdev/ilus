@@ -7,10 +7,14 @@
 //! the direction on those days: below 0.55 no measurable edge, 0.55 - 0.60 a
 //! weak edge, from 0.60 an edge).
 //!
-//! Then type a trade, answered on the last closed candle:
-//!   long | short [TARGET% [STOP%]]     e.g. `long`, `short 2`, `long 2 1`
+//! Then type, answered on the last closed candle:
+//!   TARGET% STOP%                      e.g. `2 1`: long and short compared
+//!                                      (P(target before stop) now, direction
+//!                                      probability), and how much that
+//!                                      comparison was worth on the last days
+//!   long | short [TARGET% [STOP%]]     one side in detail
 //!   refresh | help | quit
-//! or give it on the command line for one answer: `advise long 2 1`.
+//! or give it on the command line for one answer: `advise 2 1`.
 //!
 //! `cargo run --release -p advisor --example advise -- [--symbol SOLUSDT]
 //! [--cache data/candles/SOLUSDT-15m-advisor.csv] [--since 2022-01-01]
@@ -32,6 +36,10 @@ struct Reliability {
     /// Per horizon and side (long, short): AUC and base rate.
     auc: Vec<(f64, f64)>,
     base: Vec<(f64, f64)>,
+    /// Per horizon, on the calibration days with random target / stop
+    /// pairs: share of the proposals whose side with the higher P(target
+    /// before stop) reached its target, share for the other side, count.
+    choice: Vec<(f64, f64, usize)>,
 }
 
 fn auc(pairs: &[(f64, bool)]) -> f64 {
@@ -261,6 +269,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut rel = Reliability {
         auc: Vec::new(),
         base: Vec::new(),
+        choice: Vec::new(),
     };
     for h in 0..p.horizons.len() {
         let mut both = [(0.0, 0.0); 2];
@@ -281,7 +290,130 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rel.base.push((both[0].1, both[1].1));
     }
 
+    // How useful is the choice of the side, on the calibration days?
+    let mut seed = 0x51ED_2701_A5A5_0F0Fu64;
+    let mut unit = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for (h, &hz) in p.horizons.iter().enumerate() {
+        let (mut best, mut other, mut n) = (0usize, 0usize, 0usize);
+        for s in cal.iter().step_by(8) {
+            let z = |u: f64| (0.5f64.ln() + (16f64.ln() - 0.5f64.ln()) * u).exp();
+            let (t, st) = (z(unit()) * s.sigma * 100.0, z(unit()) * s.sigma * 100.0);
+            let pl = adv.p_hit(s, Side::Long, h, t, st);
+            let ps = adv.p_hit(s, Side::Short, h, t, st);
+            let hl = advisor::hit(
+                &candles,
+                s.index,
+                Side::Long,
+                hz,
+                t / 100.0,
+                Some(st / 100.0),
+            );
+            let hs = advisor::hit(
+                &candles,
+                s.index,
+                Side::Short,
+                hz,
+                t / 100.0,
+                Some(st / 100.0),
+            );
+            if let (Some(hl), Some(hs)) = (hl, hs) {
+                let (b, o) = if pl >= ps { (hl, hs) } else { (hs, hl) };
+                best += usize::from(b);
+                other += usize::from(o);
+                n += 1;
+            }
+        }
+        rel.choice.push((
+            best as f64 / n.max(1) as f64,
+            other as f64 / n.max(1) as f64,
+            n,
+        ));
+    }
+
+    let compare = |candles: &Vec<Candle>, target: f64, stop: f64| -> Result<(), String> {
+        let t = candles.last().ok_or("no candle")?.open_time;
+        let s = samples(candles, t, t + TimeDelta::minutes(15), &p.horizons)?;
+        let sample = s.last().ok_or("no sample for the last candle")?;
+        let entry = f(candles[sample.index].close);
+        let long = adv.advise(sample, Side::Long, Some(target), Some(stop));
+        let short = adv.advise(sample, Side::Short, Some(target), Some(stop));
+        println!(
+            "\ntarget {target}% / stop {stop}% from {entry:.4} (close of the {} UTC candle), volatility {:.2} % per 15 min",
+            long.time.format("%Y-%m-%d %H:%M"),
+            long.sigma_pct
+        );
+        println!(
+            "  long:  target {:.4}, stop {:.4}      short: target {:.4}, stop {:.4}",
+            entry * (1.0 + target / 100.0),
+            entry * (1.0 - stop / 100.0),
+            entry * (1.0 - target / 100.0),
+            entry * (1.0 + stop / 100.0)
+        );
+        println!("\n              target before stop            moves your way (net of fees)");
+        println!("              long    short   higher        long    short");
+        for h in 0..p.horizons.len() {
+            let (l, sh) = (&long.horizons[h], &short.horizons[h]);
+            let (pl, ps) = (
+                l.p_target_now.unwrap_or(0.0),
+                sh.p_target_now.unwrap_or(0.0),
+            );
+            let higher = if (pl - ps).abs() < 0.005 {
+                "equal".to_string()
+            } else if pl > ps {
+                format!("long +{:.0}", (pl - ps) * 100.0)
+            } else {
+                format!("short +{:.0}", (ps - pl) * 100.0)
+            };
+            println!(
+                "  within {:>2} h  {:>4.0}%   {:>4.0}%   {:<12}  {:>4.0}%   {:>4.0}%",
+                l.candles / 4,
+                pl * 100.0,
+                ps * 100.0,
+                higher,
+                l.p_direction * 100.0,
+                sh.p_direction * 100.0
+            );
+        }
+        println!(
+            "\n  how much the comparison was worth on the last {cal_days} days (random targets / stops):"
+        );
+        for (h, (b, o, n)) in rel.choice.iter().enumerate() {
+            let gap = (b - o) * 100.0;
+            let verdict = if gap >= 5.0 {
+                "a useful difference"
+            } else if gap >= 2.0 {
+                "a small difference, use with caution"
+            } else {
+                "no significant difference: the direction is yours to decide"
+            };
+            println!(
+                "    {:>2} h: the side with the higher chance reached its target {:.0}% of the time, the other {:.0}% ({n} proposals): {verdict}",
+                p.horizons[h] / 4,
+                b * 100.0,
+                o * 100.0
+            );
+        }
+        println!();
+        Ok(())
+    };
+
     let answer = |candles: &Vec<Candle>, words: &[&str]| -> Result<(), String> {
+        // `TARGET STOP`: both sides compared.
+        if let (Some(t), Some(st)) = (words.first(), words.get(1)) {
+            let num = |w: &str| w.trim_end_matches('%').parse::<f64>().ok();
+            if let (Some(t), Some(st)) = (num(t), num(st)) {
+                if t <= 0.0 || st <= 0.0 {
+                    return Err("target and stop are positive % of the entry".into());
+                }
+                return compare(candles, t, st);
+            }
+        }
+
         let (side, target, stop) = parse_trade(words)?;
         let t = candles.last().ok_or("no candle")?.open_time;
         let s = samples(candles, t, t + TimeDelta::minutes(15), &p.horizons)?;
@@ -304,7 +436,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         answer(&candles, &words)?;
         return Ok(());
     }
-    println!("{symbol} advisor ready. Type: long | short [TARGET% [STOP%]], refresh, help, quit");
+    println!(
+        "{symbol} advisor ready. Type: TARGET% STOP% (e.g. 2 1), long | short [TARGET% [STOP%]], refresh, help, quit"
+    );
     let stdin = std::io::stdin();
     loop {
         print!("> ");
@@ -319,7 +453,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some("quit" | "exit" | "q") => break,
             Some("help" | "h" | "?") => {
                 println!(
-                    "  long | short [TARGET% [STOP%]]   e.g. long, short 2, long 2 1 (target 2 %, stop 1 %)"
+                    "  TARGET% STOP%                    e.g. 2 1: long and short compared (target 2 %, stop 1 %)"
+                );
+                println!(
+                    "  long | short [TARGET% [STOP%]]   one side in detail, e.g. long, short 2, long 2 1"
                 );
                 println!("  refresh                          fetch the candles closed since");
                 println!("  quit");

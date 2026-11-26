@@ -264,6 +264,99 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             line.join(", ")
         );
     }
+    // The target / stop model ("now") against the historical chance, with
+    // random target / stop pairs (as the user would propose), and the
+    // choice of the side.
+    println!(
+        "\n=== P(target before stop): now (model on the current inputs) vs usual (historical paths)"
+    );
+    let mut seed = 0x1234_5678_9ABC_DEF1u64;
+    let mut unit = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for (h, &hz) in p.horizons.iter().enumerate() {
+        let mut rows = Vec::new(); // (now, usual, hit) for both sides
+        let (mut chosen, mut other, mut n_pairs, mut clear, mut clear_win) =
+            (0usize, 0usize, 0usize, 0usize, 0usize);
+        for s in s_te.iter().step_by(8) {
+            // Target / stop: 0.5 .. 16 volatility units, in %.
+            let z = |u: f64| (0.5f64.ln() + (16f64.ln() - 0.5f64.ln()) * u).exp();
+            let (t, st) = (z(unit()) * s.sigma * 100.0, z(unit()) * s.sigma * 100.0);
+            let mut res = [(0.0, false); 2];
+            let mut ok = true;
+            for (k, side) in [Side::Long, Side::Short].into_iter().enumerate() {
+                let a = adv.advise(s, side, Some(t), Some(st));
+                let now = a.horizons[h].p_target_now.unwrap_or(0.0);
+                let usual = a.horizons[h].p_target.unwrap_or(0.0);
+                let Some(hit) =
+                    advisor::hit(&candles, s.index, side, hz, t / 100.0, Some(st / 100.0))
+                else {
+                    ok = false;
+                    break;
+                };
+                rows.push((now, usual, hit));
+                res[k] = (now, hit);
+            }
+            if !ok {
+                continue;
+            }
+            n_pairs += 1;
+            let (best, worst) = if res[0].0 >= res[1].0 {
+                (res[0], res[1])
+            } else {
+                (res[1], res[0])
+            };
+            chosen += usize::from(best.1);
+            other += usize::from(worst.1);
+            if best.0 - worst.0 >= 0.10 {
+                clear += 1;
+                clear_win += usize::from(best.1);
+                let _ = worst;
+            }
+        }
+        let n = rows.len() as f64;
+        let brier = |k: usize| {
+            rows.iter()
+                .map(|r| ((if k == 0 { r.0 } else { r.1 }) - f64::from(u8::from(r.2))).powi(2))
+                .sum::<f64>()
+                / n
+        };
+        let auc_of = |k: usize| {
+            auc(&rows
+                .iter()
+                .map(|r| (if k == 0 { r.0 } else { r.1 }, r.2))
+                .collect::<Vec<_>>())
+        };
+        println!(
+            "  {} h: Brier now {:.4} vs usual {:.4} (skill {:+.1}%), AUC now {:.3} vs usual {:.3}",
+            hz / 4,
+            brier(0),
+            brier(1),
+            (1.0 - brier(0) / brier(1)) * 100.0,
+            auc_of(0),
+            auc_of(1)
+        );
+        let mut line = String::from("     calibration now (predicted -> observed, count):");
+        for k in 0..10 {
+            let (lo, hi) = (k as f64 / 10.0, (k + 1) as f64 / 10.0);
+            let b: Vec<&(f64, f64, bool)> = rows.iter().filter(|r| r.0 >= lo && r.0 < hi).collect();
+            if b.len() >= 20 {
+                let mp = b.iter().map(|r| r.0).sum::<f64>() / b.len() as f64;
+                let mo = b.iter().filter(|r| r.2).count() as f64 / b.len() as f64;
+                line += &format!(" {:.0}->{:.0}% ({})", mp * 100.0, mo * 100.0, b.len());
+            }
+        }
+        println!("{line}");
+        println!(
+            "     side with the higher P now: target reached {:.1}% of the time, the other side {:.1}% ({n_pairs} proposals); when it is 10 points higher: {:.1}% ({clear})",
+            chosen as f64 / n_pairs.max(1) as f64 * 100.0,
+            other as f64 / n_pairs.max(1) as f64 * 100.0,
+            clear_win as f64 / clear.max(1) as f64 * 100.0
+        );
+    }
     Ok(())
 }
 

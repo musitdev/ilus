@@ -43,6 +43,9 @@ pub struct AdvisorParams {
     /// One training candle out of `path_step` is used for the target / stop
     /// probabilities (speed).
     pub path_step: usize,
+    /// Random (target, stop) pairs drawn per candle to train the target /
+    /// stop model.
+    pub hit_pairs: usize,
 }
 
 impl Default for AdvisorParams {
@@ -56,6 +59,7 @@ impl Default for AdvisorParams {
             lr: 0.05,
             quantiles: vec![0.5, 0.75, 0.9],
             path_step: 4,
+            hit_pairs: 3,
         }
     }
 }
@@ -179,8 +183,12 @@ pub struct HorizonAdvice {
     /// Adverse excursion (%) at each quantile of the settings.
     pub adverse: Vec<f64>,
     /// P(target reached before the stop) within the horizon, if a target
-    /// was given (without a stop: P(target reached)).
+    /// was given (without a stop: P(target reached)), from the historical
+    /// paths scaled by volatility (the usual chance, whatever the context).
     pub p_target: Option<f64>,
+    /// P(target reached before the stop) **now**: from the target / stop
+    /// model on the current inputs (a target and a stop given).
+    pub p_target_now: Option<f64>,
 }
 
 /// The answer for a proposed trade.
@@ -199,6 +207,10 @@ pub struct Advice {
 struct SideModel {
     model: Logistic,
     platt: Platt,
+    /// P(target before stop | inputs, target, stop): logistic on the inputs
+    /// and the target / stop in units of volatility, calibrated.
+    hit: Logistic,
+    hit_platt: Platt,
     /// Sorted favourable / adverse excursions in units of volatility.
     favourable: Vec<f64>,
     adverse: Vec<f64>,
@@ -214,6 +226,69 @@ pub struct Advisor {
     /// Training candles and samples (for the target / stop probabilities).
     candles: Vec<Candle>,
     paths: Vec<(usize, f64)>,
+}
+
+/// Smallest and largest target / stop in units of volatility drawn to train
+/// the target / stop model (log-uniform).
+const HIT_RANGE: (f64, f64) = (0.5, 16.0);
+
+/// Deterministic pseudo-random numbers in [0, 1) (xorshift).
+struct Xorshift(u64);
+
+impl Xorshift {
+    fn unit(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Log-uniform in `HIT_RANGE`.
+    fn z(&mut self) -> f64 {
+        let (a, b) = (HIT_RANGE.0.ln(), HIT_RANGE.1.ln());
+        (a + (b - a) * self.unit()).exp()
+    }
+}
+
+/// Did the price reach the target before the stop (fractions of the entry)
+/// within `horizon` candles after `i`? On a candle reaching both, the stop
+/// counts first. `None`: not enough candles.
+pub fn hit(
+    candles: &[Candle],
+    i: usize,
+    side: Side,
+    horizon: usize,
+    target: f64,
+    stop: Option<f64>,
+) -> Option<bool> {
+    let entry = f(candles.get(i)?.close);
+    let path = candles.get(i + 1..=i + horizon)?;
+    if entry <= 0.0 {
+        return None;
+    }
+    for c in path {
+        let (up, down) = (f(c.high) / entry - 1.0, 1.0 - f(c.low) / entry);
+        let (fav, adv) = if side == Side::Long {
+            (up, down)
+        } else {
+            (down, up)
+        };
+        if stop.is_some_and(|s| adv >= s) {
+            return Some(false);
+        }
+        if fav >= target {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// Inputs of the target / stop model: the standardised inputs and the
+/// target / stop in units of volatility (logs and their difference).
+fn hit_inputs(x: &[f64], tz: f64, sz: f64) -> Vec<f64> {
+    let mut v = x.to_vec();
+    v.extend([tz.ln(), sz.ln(), tz.ln() - sz.ln()]);
+    v
 }
 
 fn quantile(sorted: &[f64], q: f64) -> f64 {
@@ -275,9 +350,41 @@ impl Advisor {
                     .collect();
                 favourable.sort_by(f64::total_cmp);
                 adverse.sort_by(f64::total_cmp);
+                // Target / stop model: random pairs on the paths.
+                let horizon = p.horizons[h];
+                let pairs = |set: &[Sample], seed: u64| -> (Vec<Vec<f64>>, Vec<f64>) {
+                    let mut rng = Xorshift(seed);
+                    let (mut x, mut y) = (Vec::new(), Vec::new());
+                    for s in set.iter().step_by(p.path_step.max(1)) {
+                        let xs = st.apply(&s.inputs);
+                        for _ in 0..p.hit_pairs.max(1) {
+                            let (tz, sz) = (rng.z(), rng.z());
+                            if let Some(ok) = hit(
+                                candles,
+                                s.index,
+                                side,
+                                horizon,
+                                tz * s.sigma,
+                                Some(sz * s.sigma),
+                            ) {
+                                x.push(hit_inputs(&xs, tz, sz));
+                                y.push(f64::from(u8::from(ok)));
+                            }
+                        }
+                    }
+                    (x, y)
+                };
+                let seed = 0x9E37_79B9_7F4A_7C15 ^ (h as u64 * 2 + u64::from(side == Side::Short));
+                let (hx, hy) = pairs(train, seed);
+                let hit_model = Logistic::fit(&hx, &hy, p.l2, p.epochs, p.lr);
+                let (cx, cy) = pairs(calibration, seed ^ 0xABCD);
+                let hit_scores: Vec<f64> = cx.iter().map(|r| hit_model.score(r)).collect();
+                let hit_platt = Platt::fit(&hit_scores, &cy);
                 SideModel {
                     model,
                     platt,
+                    hit: hit_model,
+                    hit_platt,
                     favourable,
                     adverse,
                 }
@@ -349,6 +456,27 @@ impl Advisor {
         if n == 0 { 0.0 } else { hits as f64 / n as f64 }
     }
 
+    /// P(target before stop) now: the target / stop model of horizon index
+    /// `h` on `sample` (target and stop in % of the entry).
+    pub fn p_hit(
+        &self,
+        sample: &Sample,
+        side: Side,
+        h: usize,
+        target_pct: f64,
+        stop_pct: f64,
+    ) -> f64 {
+        let (l, s) = &self.models[h];
+        let m = if side == Side::Long { l } else { s };
+        let sigma = sample.sigma;
+        let x = hit_inputs(
+            &self.st.apply(&sample.inputs),
+            target_pct / 100.0 / sigma,
+            stop_pct / 100.0 / sigma,
+        );
+        m.hit_platt.prob(m.hit.score(&x))
+    }
+
     /// Advice for opening `side` at the close of `sample`'s candle, with an
     /// optional target and stop in % of the entry.
     pub fn advise(
@@ -388,6 +516,10 @@ impl Advisor {
                             stop_pct.map(|s| s / 100.0 / sigma),
                         )
                     }),
+                    p_target_now: match (target_pct, stop_pct) {
+                        (Some(t), Some(st)) => Some(self.p_hit(sample, side, h, t, st)),
+                        _ => None,
+                    },
                 }
             })
             .collect();

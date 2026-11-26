@@ -383,11 +383,13 @@ before your stop:
 
 ```sh
 cargo run --release -p advisor --example advise
+> 2 1             # target 2 %, stop 1 %: long and short compared, and how much
+                  # that comparison was worth on the last 120 days
 > long            # long now
 > short 2         # short now, target 2 %
 > long 2 1        # long now, target 2 %, stop 1 %
 > quit
-cargo run --release -p advisor --example advise -- long 2 1   # one answer
+cargo run --release -p advisor --example advise -- 2 1   # one answer
 ```
 
 **`advisor_eval`** (crate `advisor`): the trade advisor validated on an
