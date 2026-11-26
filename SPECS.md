@@ -923,6 +923,10 @@ The trend of a test period decides who wins (in 2023, "always long" beat every m
 
 **Example `neutral_set`**: builds the set and writes `start,end,return_pct,regime,split`. SOL 2020-09 .. 2025-10: 260 weeks (103 rising, mean +18.1 %; 90 falling, mean −12.9 %; 67 flat); test 15 / 15 / 15 (mean +0.38 %), calibration 10 / 10 / 10, training 185.
 
+**Example `neutral_eval`**: trains on the training weeks, calibrates on the calibration weeks, measures on the test weeks (outcomes not crossing the end of their week) the side-choice gap of the data model, the rules model, market + rules and the baselines (always long, 24 h momentum, price vs EMA 50, the agent's vote), overall and per class, with a block bootstrap of the days.
+
+**Result** (SOL, 45 test weeks): no model gains at any horizon (overall gaps within the noise: 24 h data −0.15, rules −0.33, market + rules −0.19 points); always long ≈ 0 overall (+0.15), as intended. **Caveat**: classifying a week by its own return conditions on its future — in a week classified rising by +10 %, a rise already made leaves less to come — so strategies following the trend within the week are penalised (24 h momentum −0.93, agent's vote −0.77, both "significant" for this reason). A neutral set without selection is needed: all the weeks measured against always long, or each real week also used mirrored (price → 1 / price: drift exactly 0).
+
 **Acceptance criteria**
 - [ ] Weeks with a missing candle are dropped; the returns and classes follow the definitions.
 - [ ] Test and calibration hold the same number of weeks per class; the split is deterministic for a seed.
