@@ -89,6 +89,76 @@ pub fn cut(
     out
 }
 
+/// Complete calendar months within `[from, to)` with no missing candle:
+/// (start, end, return).
+pub fn cut_months(
+    candles: &[Candle],
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Vec<(DateTime<Utc>, DateTime<Utc>, f64)> {
+    let step = TimeDelta::minutes(15);
+    let first = from.date_naive().with_day(1).unwrap_or(from.date_naive());
+    let mut month = if first < from.date_naive() {
+        first
+            .checked_add_months(chrono::Months::new(1))
+            .unwrap_or(first)
+    } else {
+        first
+    };
+    let mut out = Vec::new();
+    while let Some(next) = month.checked_add_months(chrono::Months::new(1)) {
+        let (Some(t), Some(end)) = (month.and_hms_opt(0, 0, 0), next.and_hms_opt(0, 0, 0)) else {
+            break;
+        };
+        let (t, end) = (t.and_utc(), end.and_utc());
+        if end > to {
+            break;
+        }
+        let n = ((end - t).num_minutes() / 15) as usize;
+        if let Ok(i) = candles.binary_search_by_key(&t, |c| c.open_time)
+            && let Some(seg) = candles.get(i..i + n)
+            && seg
+                .windows(2)
+                .all(|w| w[1].open_time - w[0].open_time == step)
+            && seg.last().is_some_and(|c| c.open_time + step == end)
+        {
+            let (o, c) = (f(seg[0].open), f(seg[n - 1].close));
+            if o > 0.0 {
+                out.push((t, end, c / o - 1.0));
+            }
+        }
+        month = next;
+    }
+    out
+}
+
+/// The mirror of `candles`: price → `c` / price (a rise becomes a fall of
+/// the same log size; high and low swap), volume and times unchanged. The
+/// mirrored series is continuous: its indicators can be computed as usual.
+pub fn mirror(candles: &[Candle], c: rust_decimal::Decimal) -> Vec<Candle> {
+    let inv = |x: rust_decimal::Decimal| if x.is_zero() { x } else { (c / x).round_dp(8) };
+    candles
+        .iter()
+        .map(|k| Candle {
+            open_time: k.open_time,
+            open: inv(k.open),
+            high: inv(k.low),
+            low: inv(k.high),
+            close: inv(k.close),
+            volume: k.volume,
+        })
+        .collect()
+}
+
+/// A well-mixed non-zero state from any seed (splitmix64): nearby seeds
+/// give unrelated draws.
+fn mix(seed: u64) -> u64 {
+    let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)) | 1
+}
+
 /// Deterministic pseudo-random generator (xorshift).
 struct Rng(u64);
 
@@ -141,7 +211,7 @@ pub fn split(
     let smallest = classes.iter().map(Vec::len).min().unwrap_or(0);
     let n_test = test.min(smallest);
     let n_cal = calibration.min(smallest.saturating_sub(n_test));
-    let mut rng = Rng(seed | 1);
+    let mut rng = Rng(mix(seed));
     let mut out = Vec::new();
     for class in &mut classes {
         rng.shuffle(class);
@@ -158,6 +228,46 @@ pub fn split(
     }
     out.sort_by_key(|s| s.start);
     out
+}
+
+/// Split `segments` at random (`seed`): `test` to the test set,
+/// `calibration` to the calibration set, the others to training (classes
+/// recorded with `threshold`, not balanced). Sorted by time.
+pub fn split_random(
+    segments: &[(DateTime<Utc>, DateTime<Utc>, f64)],
+    threshold: f64,
+    test: usize,
+    calibration: usize,
+    seed: u64,
+) -> Vec<Segment> {
+    let mut v: Vec<Segment> = segments
+        .iter()
+        .map(|&(start, end, ret)| Segment {
+            start,
+            end,
+            ret,
+            regime: if ret >= threshold {
+                Regime::Up
+            } else if ret <= -threshold {
+                Regime::Down
+            } else {
+                Regime::Flat
+            },
+            split: Split::Train,
+        })
+        .collect();
+    let mut idx: Vec<usize> = (0..v.len()).collect();
+    Rng(mix(seed)).shuffle(&mut idx);
+    for (k, &i) in idx.iter().enumerate() {
+        v[i].split = if k < test {
+            Split::Test
+        } else if k < test + calibration {
+            Split::Calibration
+        } else {
+            Split::Train
+        };
+    }
+    v
 }
 
 /// The segments as CSV: `start,end,return_pct,regime,split`.
@@ -232,6 +342,19 @@ mod tests {
         }
         assert_eq!(s, split(&segs, 0.05, 3, 2, 7), "deterministic");
         assert!(to_csv(&s).lines().count() == 31);
+        // Months: 30 weeks from 2024-01-01 hold 6 complete months.
+        assert_eq!(cut_months(&cs, from, to).len(), 6);
+        let r = split_random(&cut_months(&cs, from, to), 0.05, 2, 1, 3);
+        assert_eq!(r.iter().filter(|g| g.split == Split::Test).count(), 2);
+        assert_eq!(
+            r.iter().filter(|g| g.split == Split::Calibration).count(),
+            1
+        );
+        // The mirror: a +10 % week becomes a 1 / 1.1 − 1 week; log returns opposite.
+        let m = mirror(&cs, Decimal::from(10000));
+        let ms = cut(&m, from, to, 7);
+        assert!(((1.0 + ms[0].2).ln() + (1.0 + segs[0].2).ln()).abs() < 1e-6);
+        assert!(m[5].high >= m[5].low);
         // A missing candle drops its week.
         let mut gapped = cs.clone();
         gapped.remove(700);

@@ -931,6 +931,18 @@ The trend of a test period decides who wins (in 2023, "always long" beat every m
 - [ ] Weeks with a missing candle are dropped; the returns and classes follow the definitions.
 - [ ] Test and calibration hold the same number of weeks per class; the split is deterministic for a seed.
 
+### F21 — Real + mirrored months, cross-validated
+
+A test with no drift and no selection. The candles of one asset and their **mirror** (price → C / price: every rise a fall of the same log size, high and low swapped, volume and times unchanged; a continuous series whose indicators are computed as usual) are cut into complete calendar months (`segments::cut_months`, `segments::mirror`). Each month is used twice, real and mirrored, so the training sees as much fall as rise and the test has no drift. The gap is measured in **log returns** (chosen side − other side): on real + mirror, always long is exactly 0. Outcomes stay within their month.
+
+**Example `mirror_eval`**: one random split of the months (`--test`, `--calibration`; `segments::split_random`, seeds mixed by splitmix64), or **`--folds K`**: cross-validation, every month tested once by models trained on the other folds. Results overall (95 % interval, p, block bootstrap of the days), real and mirrored separately, and per class of the month (rising ≥ +10 %, falling ≤ −10 %, flat); methods: data model, rules model, market + rules, always long, 24 h momentum, price vs EMA 50, the agent's raw vote.
+
+**Result** (SOL, 54 months 2020-09 .. 2025-10, 5 folds): no directional edge large enough to trade. Data and rules models ≈ 0 at every horizon; the agent's raw vote +0.018 (1 h, p 0.005) and +0.046 (4 h, p 0.037), market + rules +0.231 (24 h, p 0.035) points of gap, i.e. +0.009 / +0.023 / +0.115 % per trade — below or about the fees (0.1 % per round trip), and none significant after correcting for the 21 combinations tested. Single random splits of 12 months gave contradictory results from one draw to the next: the cross-validation is the reference.
+
+**Acceptance criteria**
+- [ ] Calendar months with a missing candle are dropped; the mirror's log returns are the opposite of the real ones.
+- [ ] Nearby seeds give different splits; in cross-validation every month is tested once.
+
 ## 8. Interfaces
 - **Configuration**: none. Rules are defined in Rust code (`main.rs` or a `rules` module). Changing rules requires a rebuild.
 - **CLI**: to be defined (at least: start the bot).
