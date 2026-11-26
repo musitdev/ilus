@@ -375,22 +375,19 @@ buy and hold and random traders:
 cargo run --release -p select --example neuro -- --news tools/news/data/scores-2024.csv --out runs/neuro
 ```
 
-**`advise`** (crate `advisor`): the trade advisor on live SOL candles. Type
-a trade, get, for 1 h / 4 h / 24 h, the probability that the market moves your
-way (with an honest edge / no edge note), the best and worst moves to expect
-(50 / 75 / 90 % chances, in % and in price) and the chance of your target
-before your stop:
+**`advise`** (crate `advisor`): the trade advisor on live SOL candles, around
+what is reliable. The direction is your decision (it is not predictable from
+these data); the advisor gives the expected moves and the odds of your target
+and stop, checked on the last 120 days at start:
 
 ```sh
 cargo run --release -p advisor --example advise
-> 2 1             # target 2 %, stop 1 %: long and short compared, and how much
-                  # that comparison was worth on the last 120 days
-> long            # long now
-> short 2         # short now, target 2 %
-> long 2 1        # long now, target 2 %, stop 1 %
+> moves        # expected moves up / down within 1 h, 4 h, 24 h (50 / 75 / 90 % chances, % and price)
+> 2 1          # target 2 % / stop 1 %: target first, stop first, neither; expected value; breakeven
+> suggest 4    # a stop beyond the usual noise and targets with their odds, within 4 h
+> reliability  # are the levels reached as often as announced? are the odds right?
 > quit
 cargo run --release -p advisor --example advise -- 2 1   # one answer
-cargo run --release -p advisor --example advise -- --rules runs/neuro-1/network.txt   # + the rules model
 ```
 
 **`advisor_eval`** (crate `advisor`): the trade advisor validated on an

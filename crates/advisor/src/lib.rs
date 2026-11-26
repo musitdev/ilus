@@ -199,6 +199,36 @@ pub fn samples_with(
     Ok(out)
 }
 
+/// The three outcomes of a target / stop within a horizon.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Odds {
+    /// P(target reached first).
+    pub target: f64,
+    /// P(stop reached first).
+    pub stop: f64,
+    /// P(neither within the horizon).
+    pub neither: f64,
+    /// Mean return (%, in the trade's direction) at the horizon when neither
+    /// was reached.
+    pub neither_return_pct: f64,
+}
+
+impl Odds {
+    /// Expected value per trade (% of the position, before leverage): the
+    /// target, the stop or the return at the horizon, minus the fees of an
+    /// open and a close (`fee_pct` each).
+    pub fn expected_value(&self, target_pct: f64, stop_pct: f64, fee_pct: f64) -> f64 {
+        self.target * target_pct - self.stop * stop_pct + self.neither * self.neither_return_pct
+            - 2.0 * fee_pct
+    }
+
+    /// The win rate that breaks even (ignoring the "neither" case): (stop +
+    /// fees) / (target + stop).
+    pub fn breakeven(target_pct: f64, stop_pct: f64, fee_pct: f64) -> f64 {
+        (stop_pct + 2.0 * fee_pct) / (target_pct + stop_pct)
+    }
+}
+
 /// The answer for one horizon.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HorizonAdvice {
@@ -500,6 +530,89 @@ impl Advisor {
         if n == 0 { 0.0 } else { hits as f64 / n as f64 }
     }
 
+    /// The three outcomes of a target / stop (in % of the entry) for `side`
+    /// within horizon index `h`, on the training paths scaled by volatility
+    /// (the reliable, calibrated estimate): target reached first, stop
+    /// reached first (on a candle reaching both, the stop), neither; and the
+    /// mean return (in the trade's direction, %) at the horizon when neither
+    /// was reached.
+    pub fn odds(
+        &self,
+        sample: &Sample,
+        side: Side,
+        h: usize,
+        target_pct: f64,
+        stop_pct: f64,
+    ) -> Odds {
+        let horizon = self.p.horizons[h];
+        let (tz, sz) = (
+            target_pct / 100.0 / sample.sigma,
+            stop_pct / 100.0 / sample.sigma,
+        );
+        let (mut t, mut st, mut n, mut rest) = (0usize, 0usize, 0usize, 0.0f64);
+        for &(i, sigma) in &self.paths {
+            let Some(path) = self.candles.get(i + 1..=i + horizon) else {
+                continue;
+            };
+            let entry = f(self.candles[i].close);
+            if entry <= 0.0 {
+                continue;
+            }
+            n += 1;
+            let mut done = false;
+            for c in path {
+                let (up, down) = (f(c.high) / entry - 1.0, 1.0 - f(c.low) / entry);
+                let (fav, adv) = if side == Side::Long {
+                    (up, down)
+                } else {
+                    (down, up)
+                };
+                if adv / sigma >= sz {
+                    st += 1;
+                    done = true;
+                    break;
+                }
+                if fav / sigma >= tz {
+                    t += 1;
+                    done = true;
+                    break;
+                }
+            }
+            if !done && let Some(last) = path.last() {
+                let r = f(last.close) / entry - 1.0;
+                let r = if side == Side::Long { r } else { -r };
+                rest += r / sigma; // in volatility units
+            }
+        }
+        let n_f = n.max(1) as f64;
+        let neither = n - t - st;
+        Odds {
+            target: t as f64 / n_f,
+            stop: st as f64 / n_f,
+            neither: neither as f64 / n_f,
+            neither_return_pct: if neither == 0 {
+                0.0
+            } else {
+                rest / neither as f64 * sample.sigma * 100.0
+            },
+        }
+    }
+
+    /// Expected moves within horizon index `h` (%, at the quantiles of the
+    /// settings): (up moves, down moves), in units of the current volatility
+    /// of `sample` (reliable: calibrated on unseen periods).
+    pub fn moves(&self, sample: &Sample, h: usize) -> (Vec<f64>, Vec<f64>) {
+        let m = &self.models[h].0; // long: favourable = up, adverse = down
+        let q = |v: &[f64]| {
+            self.p
+                .quantiles
+                .iter()
+                .map(|&q| quantile(v, q) * sample.sigma * 100.0)
+                .collect()
+        };
+        (q(&m.favourable), q(&m.adverse))
+    }
+
     /// P(target before stop) now: the target / stop model of horizon index
     /// `h` on `sample` (target and stop in % of the entry).
     pub fn p_hit(
@@ -652,6 +765,16 @@ mod tests {
             "quantiles increase"
         );
         assert!(h.p_target.is_some_and(|p| (0.0..=1.0).contains(&p)));
+        // The three outcomes sum to 1; a wider stop is hit less often.
+        let o = adv.odds(&test[0], Side::Long, 1, 1.0, 1.0);
+        assert!((o.target + o.stop + o.neither - 1.0).abs() < 1e-9);
+        let wide = adv.odds(&test[0], Side::Long, 1, 1.0, 5.0);
+        assert!(wide.stop <= o.stop);
+        let ev = o.expected_value(1.0, 1.0, 0.05);
+        assert!((ev - (o.target - o.stop + o.neither * o.neither_return_pct - 0.1)).abs() < 1e-9);
+        assert!((Odds::breakeven(2.0, 1.0, 0.05) - 1.1 / 3.0).abs() < 1e-12);
+        let (up, down) = adv.moves(&test[0], 1);
+        assert_eq!((up.len(), down.len()), (3, 3));
         // A target 10 times further is reached less often.
         let far = adv.advise(&test[0], Side::Long, Some(10.0), Some(1.0));
         assert!(far.horizons[1].p_target.unwrap() <= h.p_target.unwrap());
