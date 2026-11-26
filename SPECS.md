@@ -943,6 +943,14 @@ A test with no drift and no selection. The candles of one asset and their **mirr
 - [ ] Calendar months with a missing candle are dropped; the mirror's log returns are the opposite of the real ones.
 - [ ] Nearby seeds give different splits; in cross-validation every month is tested once.
 
+### F22 — Bull / bear test of agents and advisors trained on real + mirrored months
+
+**Example `bull_bear`**: the months of one asset, real and mirrored, minus the test periods and their neighbouring months; (1) the agent's rule parameters and weights evolved on them (fitness = mean month score); (2) the advisor's data model and rules model (the new agent's rules) trained and calibrated on them; (3) on each real test period, one simulation: buy and hold (× leverage, at most −100 %), random traders, the old agent (`--old`), the new agent, and the advisors as a strategy (every day at 00:00 UTC the side favoured at 24 h, closed after 24 h).
+
+**Result** (SOL; 42 training months × 2; bull 2023-10 .. 12, SOL +376 %; bear 2022-04 .. 06, SOL −72.5 %; 2x, fees 0.05 %): the new agent −51.8 % / −78.1 % (training mean score 14.6), the random traders' mean −22.6 % / −39.3 %, the old agent −87.1 % / +1,892 % (a short-biased trend follower: a bet on the direction of the market), the data advisor −77.8 % / −43.4 % (right side 55 / 56 % of the days, but the wrong days cost more), the rules advisor −79.1 % / −69.1 %. No agent or advisor beats the random traders on both periods: training on mirrored data removes the trend bias but does not create a signal.
+
+**Simulation speed**: `simulate` copies only the history the indicators need before the period (4 × the minimum warm-up + 2,000 candles), not the whole series (an evolution over 84 months: 6 min instead of more than 1 h 40).
+
 ## 8. Interfaces
 - **Configuration**: none. Rules are defined in Rust code (`main.rs` or a `rules` module). Changing rules requires a rebuild.
 - **CLI**: to be defined (at least: start the bot).

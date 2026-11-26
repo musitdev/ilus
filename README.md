@@ -540,6 +540,7 @@ crates/advisor/            trade advisor (direction probability, expected moves,
   examples/neutral_set.rs     build a neutral set of real weeks for one asset
   examples/neutral_eval.rs    every method on the neutral set (overall and per class)
   examples/mirror_eval.rs     real + mirrored months, cross-validated: the fairest direction test
+  examples/bull_bear.rs       agent + advisor trained on real + mirror, tested on a real bull and bear
 tools/news/                Python: past news (GDELT, CoinDesk, Hugging Face) scored by Laya
 tools/dataset/             build_2024.sh: training data of several assets (2024)
 tools/train/               Python: the network (LightGBM baseline, TCN), evaluation and backtest

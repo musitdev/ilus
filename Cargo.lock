@@ -140,6 +140,7 @@ dependencies = [
  "chrono",
  "rust_decimal",
  "rust_decimal_macros",
+ "select",
  "trading",
 ]
 

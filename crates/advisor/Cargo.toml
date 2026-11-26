@@ -13,3 +13,4 @@ rust_decimal.workspace = true
 
 [dev-dependencies]
 rust_decimal_macros.workspace = true
+select.workspace = true

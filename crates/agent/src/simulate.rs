@@ -51,6 +51,10 @@ use trading::transformer::trend::Trend;
 use trading::transformer::volume::{Obv, ObvEma, VolumeMean};
 use trading::trigger::TriggerEvent;
 
+/// Candles of history kept before the simulated period beyond 4 × the
+/// minimum warm-up (the EMAs converge).
+const WARM_MARGIN: usize = 2000;
+
 /// RSI period of the divergences (fixed).
 const RSI_PERIOD: usize = 14;
 /// Pivot candles before / after (fixed).
@@ -244,22 +248,18 @@ where
         ..cfg.account
     })
     .map_err(invalid)?;
-    let before = candles
-        .iter()
-        .take_while(|c| c.open_time < cfg.from)
-        .count();
+    let start = candles.partition_point(|c| c.open_time < cfg.from);
+    let end = candles.partition_point(|c| c.open_time < cfg.to);
     let needed = history_needed(params);
-    if before < needed {
-        return Err(SimError::History {
-            needed,
-            got: before,
-        });
+    if start < needed {
+        return Err(SimError::History { needed, got: start });
     }
-    let items: Vec<Candle> = candles
-        .iter()
-        .filter(|c| c.open_time < cfg.to)
-        .cloned()
-        .collect();
+    // Only the history the indicators need (with a margin for them to
+    // converge), not the whole series: a simulation of one month does not
+    // copy years of candles.
+    let warm = (needed * 4 + WARM_MARGIN).min(start);
+    let before = warm;
+    let items: Vec<Candle> = candles[start - warm..end].to_vec();
     // The news of the simulated candles (bootstrap included).
     let first = items.first().map(|c| c.open_time);
 
