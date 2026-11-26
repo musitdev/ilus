@@ -375,6 +375,14 @@ buy and hold and random traders:
 cargo run --release -p select --example neuro -- --news tools/news/data/scores-2024.csv --out runs/neuro
 ```
 
+**`advisor_eval`** (crate `advisor`): the trade advisor validated on an
+unseen period: direction probability (calibration, AUC, Brier skill),
+expected favourable / adverse moves (quantile coverage), target before stop:
+
+```sh
+cargo run --release -p advisor --example advisor_eval -- --candles data/candles/SOLUSDT-15m-2022-2025.csv
+```
+
 **`compare_months`** (crate `select`): per month, the best of N random
 traders vs the best agent evolved with the 15m divergence only and with all
 the rules (same score, same number of tries):
@@ -503,6 +511,10 @@ crates/agent/              the multi-rule agent
                         against an independent computation
   tests/simulate.rs     simulations on the same candles: accounting, determinism, errors
   tests/data/           test data (Binance SOL/USDT 15m candles, CSV)
+crates/advisor/            trade advisor (direction probability, expected moves, target / stop odds)
+  src/lib.rs            samples (inputs + outcomes), Advisor (train, advise)
+  src/logistic.rs       logistic regression, standardisation, Platt calibration
+  examples/advisor_eval.rs    validation on an unseen test period
 tools/news/                Python: past news (GDELT, CoinDesk, Hugging Face) scored by Laya
 tools/dataset/             build_2024.sh: training data of several assets (2024)
 tools/train/               Python: the network (LightGBM baseline, TCN), evaluation and backtest

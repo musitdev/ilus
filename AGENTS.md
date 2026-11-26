@@ -27,7 +27,8 @@ pull request).
 
 ## Layout
 Cargo workspace, crates in `crates/`: `trading` (engine), `agent`
-(multi-rule agent), `select` (evolutionary search). See SPECS.md §1.
+(multi-rule agent), `select` (evolutionary search), `advisor` (trade
+advisor). See SPECS.md §1.
 
 ## Conventions
 - Formatting: `rustfmt` defaults.

@@ -22,6 +22,7 @@ The **engine** (crate `trading`) is not a trading-strategy engine: it does not m
 | `trading` | the engine: graph, executor, sources, transformers, conditions, actions, modifiers, chart (feature `chart`) |
 | `agent` | the multi-rule agent: voters, `SendVotes`, `Decision` (F9) |
 | `select` | the evolutionary search of agent genomes (F11) |
+| `advisor` | the trade advisor: direction probability, expected moves, target / stop odds of a trade proposed by the user (F18) |
 
 ## 2. Goals
 - Fetch market data through pluggable **sources**. A default source is provided: a free, public crypto price/volume feed with 1-minute precision.
@@ -884,6 +885,22 @@ A small network replaces the weighted sum of the decision condition (F9): the ru
 - [ ] The genome maps to the weights as specified; a wrong length or NaN is an error.
 - [ ] The decision acts on the ballots of the previous candle and ignores the actions that do not fit the position.
 - [ ] In a simulation, a network following one rule opens one candle after the weighted decision with that rule alone; a network with zero weights never trades.
+
+### F18 — Trade advisor
+
+The user decides to trade; the advisor (crate `advisor`) answers for a proposed trade (side now, optional target and stop) on short horizons (1 h, 4 h, 24 h by default):
+
+- **Direction**: P(return at the horizon, in the trade's direction, > the fees of an open and a close), from a logistic regression per horizon and side (standardised inputs, L2, Adam) on the features of F15 without the position and news inputs (past only), calibrated by Platt scaling on a later period.
+- **What to expect**: the favourable and adverse excursions (highest high / lowest low within the horizon relative to the entry close) at quantiles (50 / 75 / 90 %), learnt in units of the current volatility (mean absolute 15m log return over the previous day) and scaled by it.
+- **Target / stop**: P(target reached before the stop, or reached when no stop is given) within the horizon, on the training paths scaled by volatility; on a candle reaching both, the stop counts first.
+- Horizons spanning a gap in the candles have no outcome.
+- **Example `advisor_eval`**: train, calibrate, then measure on an unseen test period: Brier score and skill against the training base rate, log loss, AUC, calibration bins, mean return of the trades proposed above 55 / 60 %, share of the test candles reaching each excursion quantile, calibration of P(target before stop).
+
+**Result** (SOL 15m; train 2022-01 .. 2024-08, calibration 2024-09 .. 12, test 2025-01 .. 04): the direction has no skill (AUC 0.51 – 0.53, Brier skill −0.1 to −1 % against the base rate of 44 – 52 %); the excursions are calibrated (the 50 / 75 / 90 % quantiles reached by 49 – 50 / 24 – 25 / 9 – 13 % of the test candles); P(+1.5 % before −1 % at 4 h) predicted 31 – 32 % observed 29 – 31 %.
+
+**Acceptance criteria**
+- [ ] Outcomes: return, highest high and lowest low within the horizon; none across a gap.
+- [ ] The regression learns a predictable pattern; the excursion quantiles increase; a farther target is reached less often.
 
 ## 8. Interfaces
 - **Configuration**: none. Rules are defined in Rust code (`main.rs` or a `rules` module). Changing rules requires a rebuild.
