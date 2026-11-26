@@ -202,6 +202,28 @@ pub fn simulate_neural(
     run_agent(params, candles, news, cfg, NeuralDecision::new(net.clone()))
 }
 
+/// The state of the rules of `params` at each candle of `[cfg.from, cfg.to)`
+/// (spec F19): the inputs of the neural decision (per rule: open ballot,
+/// its age, exit ballot, its age, as of the previous candle; then a flat
+/// position), from a decision that never trades.
+pub fn rule_states(
+    params: &AgentParams,
+    candles: &[Candle],
+    news: &[NewsScore],
+    cfg: &SimConfig,
+) -> Result<crate::neural::RuleStates, SimError> {
+    let out: crate::neural::Recorded = Arc::default();
+    let decision = NeuralDecision::recording(1, out.clone()).map_err(invalid)?;
+    run_agent(params, candles, news, cfg, decision)?;
+    let v = out
+        .lock()
+        .map_err(|_| SimError::Executor("recorder lock poisoned".into()))?
+        .clone();
+    Ok(v.into_iter()
+        .filter(|(t, _)| *t >= cfg.from && *t < cfg.to)
+        .collect())
+}
+
 /// Simulate the rules of `params` with the decision condition `decision`.
 fn run_agent<D>(
     params: &AgentParams,

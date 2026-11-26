@@ -44,8 +44,12 @@ pub struct AdvisorParams {
     /// probabilities (speed).
     pub path_step: usize,
     /// Random (target, stop) pairs drawn per candle to train the target /
-    /// stop model.
+    /// stop model (0: no target / stop model, its answers are 0.5).
     pub hit_pairs: usize,
+    /// Importance of each input: multiplies it after standardisation (an
+    /// input with a larger factor costs less in the L2 penalty, so it is
+    /// used more easily; 0 removes it). `None`: all 1.
+    pub scales: Option<Vec<f64>>,
 }
 
 impl Default for AdvisorParams {
@@ -60,6 +64,7 @@ impl Default for AdvisorParams {
             quantiles: vec![0.5, 0.75, 0.9],
             path_step: 4,
             hit_pairs: 3,
+            scales: None,
         }
     }
 }
@@ -130,7 +135,21 @@ pub fn samples(
     to: DateTime<Utc>,
     horizons: &[usize],
 ) -> Result<Vec<Sample>, String> {
-    let cols = input_columns();
+    samples_with(candles, from, to, horizons, true, None)
+}
+
+/// Like [`samples`], with the market inputs or not (`market`) and `extra`
+/// inputs per candle time (e.g. the state of the rules, spec F19), appended;
+/// candles without extra inputs are skipped when `extra` is given.
+pub fn samples_with(
+    candles: &[Candle],
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    horizons: &[usize],
+    market: bool,
+    extra: Option<&std::collections::BTreeMap<DateTime<Utc>, Vec<f64>>>,
+) -> Result<Vec<Sample>, String> {
+    let cols = if market { input_columns() } else { Vec::new() };
     let vol = INPUTS
         .iter()
         .position(|n| *n == "volatility_96")
@@ -160,10 +179,17 @@ pub fn samples(
                 })
             })
             .collect();
+        let mut inputs: Vec<f64> = cols.iter().map(|&k| r.inputs[k]).collect();
+        if let Some(extra) = extra {
+            let Some(x) = extra.get(&r.time) else {
+                continue;
+            };
+            inputs.extend_from_slice(x);
+        }
         out.push(Sample {
             index: i,
             time: r.time,
-            inputs: cols.iter().map(|&k| r.inputs[k]).collect(),
+            inputs,
             sigma: r.inputs[vol].max(1e-6),
             outcomes,
         });
@@ -291,6 +317,16 @@ fn hit_inputs(x: &[f64], tz: f64, sz: f64) -> Vec<f64> {
     v
 }
 
+/// `x` times `scales` (element by element), unchanged without scales.
+fn scale(mut x: Vec<f64>, scales: Option<&[f64]>) -> Vec<f64> {
+    if let Some(s) = scales {
+        for (v, k) in x.iter_mut().zip(s) {
+            *v *= k;
+        }
+    }
+    x
+}
+
 fn quantile(sorted: &[f64], q: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
@@ -314,6 +350,7 @@ impl Advisor {
         }
         let st = Standardizer::fit(&train.iter().map(|s| s.inputs.clone()).collect::<Vec<_>>());
         let fee = 2.0 * p.fee_pct / 100.0;
+        let prep = |v: &[f64]| scale(st.apply(v), p.scales.as_deref());
         let mut models = Vec::new();
         for h in 0..p.horizons.len() {
             let fit_side = |side: Side| -> SideModel {
@@ -321,7 +358,7 @@ impl Advisor {
                     .iter()
                     .filter_map(|s| Some((s, s.outcomes[h]?)))
                     .collect();
-                let x: Vec<Vec<f64>> = rows.iter().map(|(s, _)| st.apply(&s.inputs)).collect();
+                let x: Vec<Vec<f64>> = rows.iter().map(|(s, _)| prep(&s.inputs)).collect();
                 let y: Vec<f64> = rows
                     .iter()
                     .map(|(_, o)| f64::from(u8::from(o.ret_for(side) > fee)))
@@ -333,7 +370,7 @@ impl Advisor {
                     .collect();
                 let scores: Vec<f64> = cal
                     .iter()
-                    .map(|(s, _)| model.score(&st.apply(&s.inputs)))
+                    .map(|(s, _)| model.score(&prep(&s.inputs)))
                     .collect();
                 let yc: Vec<f64> = cal
                     .iter()
@@ -356,8 +393,8 @@ impl Advisor {
                     let mut rng = Xorshift(seed);
                     let (mut x, mut y) = (Vec::new(), Vec::new());
                     for s in set.iter().step_by(p.path_step.max(1)) {
-                        let xs = st.apply(&s.inputs);
-                        for _ in 0..p.hit_pairs.max(1) {
+                        let xs = prep(&s.inputs);
+                        for _ in 0..p.hit_pairs {
                             let (tz, sz) = (rng.z(), rng.z());
                             if let Some(ok) = hit(
                                 candles,
@@ -410,9 +447,14 @@ impl Advisor {
         &self.p
     }
 
+    /// Standardised inputs times their importance.
+    fn prep(&self, inputs: &[f64]) -> Vec<f64> {
+        scale(self.st.apply(inputs), self.p.scales.as_deref())
+    }
+
     /// The calibrated probabilities of a sample for `side` (per horizon).
     pub fn probabilities(&self, sample: &Sample, side: Side) -> Vec<f64> {
-        let x = self.st.apply(&sample.inputs);
+        let x = self.prep(&sample.inputs);
         self.models
             .iter()
             .map(|(l, s)| {
@@ -470,7 +512,7 @@ impl Advisor {
         let m = if side == Side::Long { l } else { s };
         let sigma = sample.sigma;
         let x = hit_inputs(
-            &self.st.apply(&sample.inputs),
+            &self.prep(&sample.inputs),
             target_pct / 100.0 / sigma,
             stop_pct / 100.0 / sigma,
         );

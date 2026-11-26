@@ -114,9 +114,15 @@ pub struct Platt {
 impl Platt {
     /// Fit on the model scores and labels of held-out rows.
     pub fn fit(scores: &[f64], y: &[f64]) -> Self {
+        if scores.is_empty() {
+            return Self { a: 0.0, c: 0.0 }; // nothing to fit: always 0.5
+        }
         let x: Vec<Vec<f64>> = scores.iter().map(|s| vec![*s]).collect();
         let m = Logistic::fit(&x, y, 0.0, 500, 0.05);
-        Self { a: m.w[0], c: m.b }
+        Self {
+            a: m.w.first().copied().unwrap_or(0.0),
+            c: m.b,
+        }
     }
 
     /// Calibrated probability of a model score.

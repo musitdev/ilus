@@ -533,6 +533,7 @@ crates/advisor/            trade advisor (direction probability, expected moves,
   src/logistic.rs       logistic regression, standardisation, Platt calibration
   examples/advisor_eval.rs    validation on an unseen test period
   examples/advise.rs    interactive advisor on live Binance candles
+  examples/rules_eval.rs      do the agent's rule states help predict the direction?
 tools/news/                Python: past news (GDELT, CoinDesk, Hugging Face) scored by Laya
 tools/dataset/             build_2024.sh: training data of several assets (2024)
 tools/train/               Python: the network (LightGBM baseline, TCN), evaluation and backtest
