@@ -917,6 +917,16 @@ Does the state of an agent's rules help predict the direction? The rules of an a
 
 **Validation over 3 unseen periods** (`rules_eval` with several training periods, a block bootstrap of the days for the side-choice gap: 95 % interval and p = share of the draws ≤ 0, and baselines without a model: always long, 24 h momentum, price vs EMA 50, the agent's raw vote). 24 h gap (points of % per 24 h) on 2025-01 .. 04 (falling) / 2025-05 .. 10 (rising) / 2023 (strong rise, trained on 2022 + 2024-01 .. 08): always long −0.10 / +0.39 / +1.60; agent's vote −0.19 / +0.55 / +0.80; rules + model +0.84 (p 0.09) / +0.24 / +1.20; market + model −0.27 / −0.62 / +1.56. No method beats the trivial baselines in a stable way: the direction is not shown as reliable information; the excursions and target / stop probabilities stay the reliable outputs of the advisor.
 
+### F20 — Neutral data sets from real weeks
+
+The trend of a test period decides who wins (in 2023, "always long" beat every model). A neutral set removes it: the history of **one asset** (assets are not mixed) is cut into complete real weeks (Monday 00:00 UTC, no missing candle, each keeping its real history before it for the indicators; nothing is spliced), each classified by its return: **rising** (≥ +threshold, default 5 %), **falling** (≤ −threshold) or **flat**. Per class, at random (seeded), `test` weeks go to the test set and `calibration` weeks to the calibration set — the same numbers in every class — and the others to training (`advisor::segments`: `cut`, `split`, `to_csv`).
+
+**Example `neutral_set`**: builds the set and writes `start,end,return_pct,regime,split`. SOL 2020-09 .. 2025-10: 260 weeks (103 rising, mean +18.1 %; 90 falling, mean −12.9 %; 67 flat); test 15 / 15 / 15 (mean +0.38 %), calibration 10 / 10 / 10, training 185.
+
+**Acceptance criteria**
+- [ ] Weeks with a missing candle are dropped; the returns and classes follow the definitions.
+- [ ] Test and calibration hold the same number of weeks per class; the split is deterministic for a seed.
+
 ## 8. Interfaces
 - **Configuration**: none. Rules are defined in Rust code (`main.rs` or a `rules` module). Changing rules requires a rebuild.
 - **CLI**: to be defined (at least: start the bot).

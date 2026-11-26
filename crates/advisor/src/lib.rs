@@ -17,6 +17,7 @@
 
 pub mod logistic;
 pub mod rules;
+pub mod segments;
 
 use agent::Side;
 use agent::features::{INPUTS, TargetParams, features};
