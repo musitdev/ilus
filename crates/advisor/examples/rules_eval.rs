@@ -14,7 +14,8 @@
 //! (the advisor), rules only (weighted, and unweighted), market + rules.
 //!
 //! `cargo run --release -p advisor --example rules_eval -- --candles data/candles/SOLUSDT-15m-2022-2025.csv
-//! --rules runs/neuro-1/network.txt [--train 2022-01-01:2024-09-01]
+//! --rules runs/neuro-1/network.txt [--train 2022-01-01:2024-09-01] (several
+//! periods: comma-separated, e.g. 2022-01-01:2023-01-01,2024-01-01:2024-09-01)
 //! [--calibration 2024-09-01:2025-01-01] [--test 2025-01-01:2025-05-01]`
 
 use std::collections::BTreeMap;
@@ -67,6 +68,34 @@ fn auc(pairs: &[(f64, bool)]) -> f64 {
     (rank_sum - (pos * (pos + 1)) as f64 / 2.0) / (pos * neg) as f64
 }
 
+/// Block bootstrap of the mean of the daily gaps: (2.5 %, 97.5 % quantiles,
+/// share of the draws <= 0). Deterministic.
+fn bootstrap(daily: &[f64], draws: usize) -> (f64, f64, f64) {
+    if daily.is_empty() {
+        return (f64::NAN, f64::NAN, f64::NAN);
+    }
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let n = daily.len();
+    let mut means: Vec<f64> = (0..draws)
+        .map(|_| {
+            (0..n)
+                .map(|_| daily[(next() % n as u64) as usize])
+                .sum::<f64>()
+                / n as f64
+        })
+        .collect();
+    means.sort_by(f64::total_cmp);
+    let q = |p: f64| means[((draws - 1) as f64 * p) as usize];
+    let le0 = means.iter().filter(|m| **m <= 0.0).count() as f64 / draws as f64;
+    (q(0.025), q(0.975), le0)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (mut file, mut rules_file) = (None::<String>, "runs/neuro-1/network.txt".to_string());
     let (mut train, mut cal, mut test) = (
@@ -97,12 +126,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let rules = AgentParams::decode(&genes)?;
     println!("Agent: {rules}\n");
-    let (tr, ca, te) = (period(&train)?, period(&cal)?, period(&test)?);
+    // Training: one or several periods (comma-separated).
+    let trs: Vec<(DateTime<Utc>, DateTime<Utc>)> =
+        train.split(',').map(period).collect::<Result<_, _>>()?;
+    let (ca, te) = (period(&cal)?, period(&test)?);
+    let first = trs
+        .iter()
+        .map(|p| p.0)
+        .chain([ca.0, te.0])
+        .min()
+        .ok_or("no period")?;
+    let last = trs
+        .iter()
+        .map(|p| p.1)
+        .chain([ca.1, te.1])
+        .max()
+        .ok_or("no period")?;
 
     // The state of the rules over the whole period.
     let cfg = SimConfig {
-        from: tr.0,
-        to: te.1,
+        from: first,
+        to: last,
         account: AccountParams {
             capital: dec!(1000),
             leverage: dec!(2),
@@ -195,12 +239,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let fee = 2.0 * base.fee_pct / 100.0;
     println!(
-        "{:<28} {:>5} {:>6} | {:>6} {:>7} | {:>18}",
+        "{:<28} {:>5} {:>6} | {:>6} {:>7} | {:>34}",
         "model", "hours", "side", "AUC", "skill", "side choice"
     );
     for (name, market, rules_in, scales) in configs {
         let ex = if rules_in { Some(&extra) } else { None };
-        let s_tr = samples_with(&candles, tr.0, tr.1, &base.horizons, market, ex)?;
+        let mut s_tr = Vec::new();
+        for tr in &trs {
+            s_tr.extend(samples_with(
+                &candles,
+                tr.0,
+                tr.1,
+                &base.horizons,
+                market,
+                ex,
+            )?);
+        }
         let s_ca = samples_with(&candles, ca.0, ca.1, &base.horizons, market, ex)?;
         let s_te = samples_with(&candles, te.0, te.1, &base.horizons, market, ex)?;
         let p = AdvisorParams {
@@ -244,6 +298,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Side choice: the side with the higher P, its mean net return
             // against the other side's.
             let (mut chosen, mut other, mut n) = (0.0, 0.0, 0.0);
+            // Per day: the mean gap (chosen − other), for the block bootstrap.
+            let mut days: BTreeMap<chrono::NaiveDate, (f64, f64)> = BTreeMap::new();
             for s in &s_te {
                 let Some(o) = s.outcomes[h] else { continue };
                 let (pl, ps) = (
@@ -258,15 +314,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 chosen += o.ret_for(b) - fee;
                 other += o.ret_for(x) - fee;
                 n += 1.0;
+                let d = days.entry(s.time.date_naive()).or_insert((0.0, 0.0));
+                d.0 += o.ret_for(b) - o.ret_for(x);
+                d.1 += 1.0;
             }
+            let daily: Vec<f64> = days.values().map(|(g, k)| g / k).collect();
+            let (lo, hi, p_le0) = bootstrap(&daily, 2000);
             for (k, side) in ["long", "short"].iter().enumerate() {
                 let choice = if k == 0 {
                     format!("{:+.3}% vs {:+.3}%", chosen / n * 100.0, other / n * 100.0)
                 } else {
-                    String::new()
+                    format!(
+                        "gap {:+.2} [{:+.2}, {:+.2}] p {:.3}",
+                        (chosen - other) / n * 100.0,
+                        lo * 100.0,
+                        hi * 100.0,
+                        p_le0
+                    )
                 };
                 println!(
-                    "{:<28} {:>5} {:>6} | {:>6.3} {:>+6.1}% | {:>18}",
+                    "{:<28} {:>5} {:>6} | {:>6.3} {:>+6.1}% | {:>34}",
                     if h == 0 && k == 0 { name } else { "" },
                     hz / 4,
                     side,
@@ -278,11 +345,101 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         println!();
     }
+    // Baselines without a model: the side chosen by a simple rule.
+    let s_te = samples_with(&candles, te.0, te.1, &base.horizons, true, None)?;
+    let closes: Vec<f64> = candles
+        .iter()
+        .map(|c| c.close.to_f64().unwrap_or(0.0))
+        .collect();
+    let mut ema50 = vec![0.0; closes.len()];
+    let k = 2.0 / 51.0;
+    for i in 0..closes.len() {
+        ema50[i] = if i == 0 {
+            closes[0]
+        } else {
+            closes[i] * k + ema50[i - 1] * (1.0 - k)
+        };
+    }
+    let agent_net = |t: &DateTime<Utc>| extra.get(t).map(|v| v[RULES.len() * 4]);
+    type Pick<'a> = Box<dyn Fn(&Sample) -> Option<Side> + 'a>;
+    let baselines: Vec<(&str, Pick)> = vec![
+        ("always long", Box::new(|_: &Sample| Some(Side::Long))),
+        (
+            "24 h momentum",
+            Box::new(|s: &Sample| {
+                let i = s.index;
+                (i >= 96).then(|| {
+                    if closes[i] >= closes[i - 96] {
+                        Side::Long
+                    } else {
+                        Side::Short
+                    }
+                })
+            }),
+        ),
+        (
+            "price vs EMA 50",
+            Box::new(|s: &Sample| {
+                Some(if closes[s.index] >= ema50[s.index] {
+                    Side::Long
+                } else {
+                    Side::Short
+                })
+            }),
+        ),
+        (
+            "agent vote (no model)",
+            Box::new(|s: &Sample| {
+                agent_net(&s.time).map(|n| if n >= 0.0 { Side::Long } else { Side::Short })
+            }),
+        ),
+    ];
+    println!("baselines without a model (same measure):");
+    for (name, pick) in &baselines {
+        let mut cells = Vec::new();
+        for (h, &hz) in base.horizons.iter().enumerate() {
+            let mut days: BTreeMap<chrono::NaiveDate, (f64, f64)> = BTreeMap::new();
+            let (mut gap, mut n, mut longs) = (0.0f64, 0.0f64, 0.0f64);
+            for s in &s_te {
+                let (Some(o), Some(side)) = (s.outcomes[h], pick(s)) else {
+                    continue;
+                };
+                let other = if side == Side::Long {
+                    Side::Short
+                } else {
+                    Side::Long
+                };
+                let g = o.ret_for(side) - o.ret_for(other);
+                gap += g;
+                n += 1.0;
+                longs += f64::from(u8::from(side == Side::Long));
+                let d = days.entry(s.time.date_naive()).or_insert((0.0, 0.0));
+                d.0 += g;
+                d.1 += 1.0;
+            }
+            let daily: Vec<f64> = days.values().map(|(g, k)| g / k).collect();
+            let (lo, hi, p) = bootstrap(&daily, 2000);
+            cells.push(format!(
+                "{:>2} h gap {:+.2} [{:+.2}, {:+.2}] p {:.3} (long {:.0}%)",
+                hz / 4,
+                gap / n.max(1.0) * 100.0,
+                lo * 100.0,
+                hi * 100.0,
+                p,
+                longs / n.max(1.0) * 100.0
+            ));
+        }
+        println!("  {name:<24} {}", cells.join(" | "));
+    }
+    println!();
     println!(
         "AUC: 0.5 = chance. skill: Brier score better (> 0) or worse (< 0) than the training base rate."
     );
     println!(
-        "side choice: mean return (net of fees) of the side with the higher probability vs the other side, per test candle."
+        "side choice: mean return (net of fees) of the side with the higher probability vs the other side, per test candle;"
+    );
+    println!(
+        "  gap = chosen − other (points of %), [95 % interval] and p = share of the draws with a gap <= 0 (block bootstrap of the days)."
     );
     Ok(())
 }

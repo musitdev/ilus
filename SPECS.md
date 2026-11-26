@@ -913,6 +913,8 @@ Does the state of an agent's rules help predict the direction? The rules of an a
 
 **Result** (SOL; train 2022-01 .. 2024-08, test 2025-01 .. 04): at 1 h and 4 h the rules add nothing (AUC 0.50 – 0.52); at 24 h the rules give the best AUC (0.53 – 0.54) and the side they favour returned +0.34 % per candle against −0.54 % for the other side, but the skill stays negative, the 24 h windows overlap (about 120 independent days) and the period was falling: a hint to check on another period. Weighting by the agent's weights changes nothing (the regression re-learns the importance).
 
+**Validation over 3 unseen periods** (`rules_eval` with several training periods, a block bootstrap of the days for the side-choice gap: 95 % interval and p = share of the draws ≤ 0, and baselines without a model: always long, 24 h momentum, price vs EMA 50, the agent's raw vote). 24 h gap (points of % per 24 h) on 2025-01 .. 04 (falling) / 2025-05 .. 10 (rising) / 2023 (strong rise, trained on 2022 + 2024-01 .. 08): always long −0.10 / +0.39 / +1.60; agent's vote −0.19 / +0.55 / +0.80; rules + model +0.84 (p 0.09) / +0.24 / +1.20; market + model −0.27 / −0.62 / +1.56. No method beats the trivial baselines in a stable way: the direction is not shown as reliable information; the excursions and target / stop probabilities stay the reliable outputs of the advisor.
+
 ## 8. Interfaces
 - **Configuration**: none. Rules are defined in Rust code (`main.rs` or a `rules` module). Changing rules requires a rebuild.
 - **CLI**: to be defined (at least: start the bot).
