@@ -210,3 +210,61 @@ fn a_news_item_opens_on_the_candle_it_was_published_in() {
     let r = simulate_params_with_news(&p, &candles, &[], &cfg).unwrap();
     assert_eq!(r.account.trades, 0);
 }
+
+#[test]
+fn the_neural_decision_trades_one_candle_after_the_votes() {
+    use agent::neural::{INPUTS, Mlp, WEIGHT_RANGE};
+    use agent::simulate::{simulate_neural, simulate_params};
+
+    let candles = load();
+    let cfg = config(dec!(2), None, dec!(0));
+    let p = AgentParams::decode(&trading_genome()).unwrap();
+    // Weighted decision with only the 15m divergence: its opens.
+    let mut only_div = p;
+    only_div.ema.open = dec!(0);
+    only_div.trend.open = dec!(0);
+    only_div.patterns.open = dec!(0);
+    only_div.spike.open = dec!(0);
+    only_div.obv_cross.open = dec!(0);
+    only_div.obv_div.open = dec!(0);
+    only_div.news.open = dec!(0);
+    only_div.div15.open = dec!(10);
+    only_div.decision.open_threshold = dec!(1);
+
+    // A network following the divergence's open ballot (input 0).
+    let hidden = 2;
+    let w = |x: f64| (x / WEIGHT_RANGE + 1.0) / 2.0;
+    let mut g = vec![0.5; Mlp::genome_len(hidden)];
+    g[0] = w(3.0);
+    let (base, m) = (hidden * (INPUTS + 1), hidden + 1);
+    g[base + m - 1] = w(0.1); // hold bias
+    g[base + m] = w(3.0); // long
+    g[base + 2 * m] = w(-3.0); // short
+    let net = Mlp::from_genome(hidden, &g).unwrap();
+    let r = simulate_neural(&p, &net, &candles, &[], &cfg).unwrap();
+    assert!(r.account.trades > 0, "it trades on the divergence");
+    // Its first open is one candle after the weighted decision's first open
+    // (same rules, the network reads the ballots of the previous candle).
+    let weighted = simulate_params(&only_div, &candles, &cfg).unwrap();
+    let first = |r: &agent::simulate::SimResult| {
+        r.account
+            .events
+            .iter()
+            .find(|e| matches!(e.kind, EventKind::Open(_)))
+            .map(|e| (e.time, e.kind))
+    };
+    let (tw, kw) = first(&weighted).unwrap();
+    let (tn, kn) = first(&r).unwrap();
+    assert_eq!(kn, kw);
+    assert_eq!(tn - tw, chrono::TimeDelta::minutes(15));
+
+    // All weights 0: the outputs tie, hold wins, no trade.
+    let zero = Mlp::from_genome(hidden, &vec![0.5; Mlp::genome_len(hidden)]).unwrap();
+    assert_eq!(
+        simulate_neural(&p, &zero, &candles, &[], &cfg)
+            .unwrap()
+            .account
+            .trades,
+        0
+    );
+}

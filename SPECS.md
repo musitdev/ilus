@@ -864,6 +864,23 @@ The network learns to imitate the best agent of each month (imitation learning).
 - **Thresholds by rank** (`backtest.py`): the models predict low probabilities (a weak signal), so a model can instead act when its prediction is in the top q % of its own predictions on the validation months of the asset (`q_open` for the opens, `q_close` for the closes), the pair chosen on the validation months.
 - **Output**: `report.json` (settings, metrics, backtests), `tcn.pt`, `lightgbm_<target>.txt`, `norm.npz`; `backtest.py` writes `backtest_rank.json`.
 
+### F17 — Neural decision (neuroevolution)
+
+A small network replaces the weighted sum of the decision condition (F9): the rules (voters) are unchanged, the network reads their ballots and chooses the action. Its weights are evolved with the selection (F11) on many assets and months, then it is tested on months it never saw.
+
+- **`Mlp`** (`agent::neural`): inputs → `hidden` units (tanh) → 4 outputs: hold, open long, open short, close. Its weights are a genome of genes in [0, 1] mapped to [−3, 3] (`(2g − 1) × 3`); NaN or a wrong length is an error.
+- **Inputs** (37): for each of the 8 rules (`div-15m`, `ema`, `trend`, `patterns`, `spike`, `obv-cross`, `obv-div`, `news`), its open ballot (+1 long, −1 short, 0 after a revoke), `ln(1 + candles since it)`, its last exit ballot (+1 exit long, −1 exit short) and `ln(1 + candles since it)`; then the position (flat, long, short), the unrealised P&L × 10 and `ln(1 + candles in the trade)`.
+- **`NeuralDecision`** condition: receives the same vote modifiers as `Decision` (weights ignored) and `Closed` from the account. At each candle it reads the ballots **as of the previous candle** (the votes of a candle arrive during its tick, after the decision node has seen it: a delay of one candle) and chooses the largest output (on a tie the first, hold); an action that does not fit the position is a hold. The stop-loss and liquidation stay in the account.
+- **`simulate_neural(params, net, candles, news, config)`**: the rules of `params` (their weights and thresholds unused) with the network.
+- **Example `neuro`**: (1) common rules: among the best `--candidates` agents of each asset × training month of the dataset, the rule settings whose weighted agent has the best mean month score over every asset × training month; (2) evolution of the network, fitness = its mean month score over every asset × training month; (3) the network and the common weighted agent on the training, validation and test months, against buy and hold (× leverage) and random traders; results, network and rules in `--out`.
+
+**First result** (7 assets, train 2024-01 .. 09, network 37 → 16 → 4, 64 × 60 generations): mean gain on the unseen test months (2024-11, 12) +41.0 % for the network, −19.0 % for the common weighted agent, +102.9 % for buy and hold; validation (2024-10) −8.3 %, −20.9 %, −2.7 %. The network generalises better than the weighted sum but mostly follows the rises (it gains in November, loses in December).
+
+**Acceptance criteria**
+- [ ] The genome maps to the weights as specified; a wrong length or NaN is an error.
+- [ ] The decision acts on the ballots of the previous candle and ignores the actions that do not fit the position.
+- [ ] In a simulation, a network following one rule opens one candle after the weighted decision with that rule alone; a network with zero weights never trades.
+
 ## 8. Interfaces
 - **Configuration**: none. Rules are defined in Rust code (`main.rs` or a `rules` module). Changing rules requires a rebuild.
 - **CLI**: to be defined (at least: start the bot).

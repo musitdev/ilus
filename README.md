@@ -365,6 +365,16 @@ tools/dataset/build_2024.sh                  # every asset, with the news scores
 ASSETS="BTC SUI" NEWS=none tools/dataset/build_2024.sh
 ```
 
+**`neuro`** (crate `select`): a small network replaces the weighted sum of the
+votes (it reads the rules' ballots and chooses hold / open long / open short /
+close); its weights are evolved on every asset × training month with common
+rule settings, then it is tested on unseen months against the weighted agent,
+buy and hold and random traders:
+
+```sh
+cargo run --release -p select --example neuro -- --news tools/news/data/scores-2024.csv --out runs/neuro
+```
+
 **`compare_months`** (crate `select`): per month, the best of N random
 traders vs the best agent evolved with the 15m divergence only and with all
 the rules (same score, same number of tries):
@@ -484,6 +494,7 @@ crates/agent/              the multi-rule agent
   src/dataset.rs        candles labelled with an agent's trades (training data)
   src/news.rs           news scores (Laya): CSV, NewsFeed transformer, NewsVoter
   src/features.rs       network inputs (past only) and targets (ramps, gains, weights)
+  src/neural.rs         neural decision: MLP on the rules' ballots, NeuralDecision
   src/genome.rs         genome (34 genes) <-> AgentParams
   src/simulate.rs       simulate: the fitness of a genome
   examples/backtest_agent.rs  test agent on the futures simulation
@@ -504,6 +515,7 @@ crates/select/             evolutionary search of agent genomes
   examples/evolve.rs    evolution of agents on SOL/USDT 15m (periods, cross-validation)
   examples/compare_months.rs  per month: random traders vs evolved agents
   examples/export_months.rs   training data: labelled candles per month
+  examples/neuro.rs     neuroevolution of the decision network on many assets and months
 ```
 
 ---

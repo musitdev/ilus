@@ -28,11 +28,13 @@ use rust_decimal::Decimal;
 use crate::account::{Account, AccountParams, AccountSummary};
 use crate::decision::{Decision, DecisionEvent, DecisionKind};
 use crate::genome::{AgentParams, DivergenceGenes, GenomeError};
+use crate::neural::{Mlp, NeuralDecision};
 use crate::news::{NewsFeed, NewsScore, NewsVoter};
 use crate::voters::{DivergenceVoter, EmaCrossVoter, PatternVoter, TrendVoter, VolumeSpikeVoter};
 use crate::{DecisionModifier, SendVotes, Weights};
 use trading::action::{Action, ActionContext};
 use trading::candle::Candle;
+use trading::condition::Condition;
 use trading::condition::divergence::DivergenceParams;
 use trading::condition::patterns::{PatternCondition, ThresholdSet};
 use trading::condition::volume::VolumeSpike;
@@ -183,6 +185,34 @@ pub fn simulate_params_with_news(
     news: &[NewsScore],
     cfg: &SimConfig,
 ) -> Result<SimResult, SimError> {
+    let decision = Decision::<Candle>::new(params.decision).map_err(invalid)?;
+    run_agent(params, candles, news, cfg, decision)
+}
+
+/// Simulate the rules of `params` with the neural decision `net` instead of
+/// the weighted sum (spec F17): the weights and thresholds of `params` are
+/// not used.
+pub fn simulate_neural(
+    params: &AgentParams,
+    net: &Mlp,
+    candles: &[Candle],
+    news: &[NewsScore],
+    cfg: &SimConfig,
+) -> Result<SimResult, SimError> {
+    run_agent(params, candles, news, cfg, NeuralDecision::new(net.clone()))
+}
+
+/// Simulate the rules of `params` with the decision condition `decision`.
+fn run_agent<D>(
+    params: &AgentParams,
+    candles: &[Candle],
+    news: &[NewsScore],
+    cfg: &SimConfig,
+    decision: D,
+) -> Result<SimResult, SimError>
+where
+    D: Condition<Input = Candle, Value = DecisionEvent, Modifier = DecisionModifier>,
+{
     if cfg.from >= cfg.to {
         return Err(invalid("from must be before to"));
     }
@@ -219,7 +249,7 @@ pub fn simulate_params_with_news(
         .filter(|n| first.is_some_and(|f| n.time >= f) && n.time < cfg.to)
         .copied()
         .collect();
-    build(&mut g, &src, params, shared.clone(), period)?;
+    build(&mut g, &src, params, shared.clone(), period, decision)?;
     Executor::new(g)
         .with_clock(Clock::Simulated(DateTime::<Utc>::UNIX_EPOCH))
         .with_tick(Duration::ZERO)
@@ -304,18 +334,18 @@ fn send<I>(rule: &str, w: Weights, to: ModifierHandle<DecisionModifier>) -> Send
 
 /// Wire the agent of `p` on `src` (the decision first: it sees each candle
 /// before the votes of that candle).
-fn build(
+fn build<D>(
     g: &mut Graph,
     src: &trading::graph::Output<Candle>,
     p: &AgentParams,
     account: Arc<Mutex<Account>>,
     news: Arc<[NewsScore]>,
-) -> Result<(), SimError> {
-    let decision = g.condition(
-        "decision",
-        Decision::<Candle>::new(p.decision).map_err(invalid)?,
-        src,
-    );
+    decision: D,
+) -> Result<(), SimError>
+where
+    D: Condition<Input = Candle, Value = DecisionEvent, Modifier = DecisionModifier>,
+{
+    let decision = g.condition("decision", decision, src);
     let to = g.modifier_handle(&decision);
     g.action(
         SimAccount {

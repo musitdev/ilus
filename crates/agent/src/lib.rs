@@ -22,6 +22,7 @@ pub mod dataset;
 pub mod decision;
 pub mod features;
 pub mod genome;
+pub mod neural;
 pub mod news;
 pub mod simulate;
 pub mod voters;
