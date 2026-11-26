@@ -17,7 +17,11 @@ written by `export_months` (spec F15) for several assets
   a **backtest** where the model trades with its own position (the position
   inputs are recomputed), fees and leverage included, against buy and hold
   and random traders.
-- Output in `--out`: `report.json`, `tcn.pt`, `norm.npz`.
+- **Stop-loss** in the backtests (`--stop 3`), the same for the random traders.
+- Output in `--out`: `report.json`, `tcn.pt`, `lightgbm_<target>.txt`, `norm.npz`.
+- `backtest.py --run DIR`: backtest of a trained run with **thresholds by rank**
+  (act when a prediction is in the top q % of the validation predictions of the
+  asset), the pair (q_open, q_close) chosen on the validation months.
 
 ```sh
 cd tools/train

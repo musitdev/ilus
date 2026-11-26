@@ -28,7 +28,8 @@ Steps:
      the predicted gain exceeds --min-gain; long (short) -> close when
      p_close_long (p_close_short) exceeds the close threshold. The two
      thresholds are chosen on the validation months;
-  6. the model, the normalisation and a JSON report in --out.
+  6. the models (tcn.pt, lightgbm_<target>.txt), the normalisation and a
+     JSON report in --out (backtest.py reuses them).
 
   python train.py --data ../../data/dataset-2024 --out runs/market
 """
@@ -73,7 +74,8 @@ def load(data_dir, assets):
                 continue
             if "agent" not in df.columns:
                 df["agent"] = 0
-            prices = pd.read_csv(os.path.join(data_dir, asset, f"{month}.csv"), usecols=["open_time_ms", "close"])
+            prices = pd.read_csv(os.path.join(data_dir, asset, f"{month}.csv"),
+                                 usecols=["open_time_ms", "open", "high", "low", "close"])
             df = df.merge(prices, left_on="time_ms", right_on="open_time_ms", how="left").drop(columns="open_time_ms")
             df["month"] = month
             parts.append(df)
@@ -233,13 +235,23 @@ def corr(a, b):
     return float(np.corrcoef(a, b)[0, 1]) if len(a) > 2 and np.std(a) > 0 and np.std(b) > 0 else float("nan")
 
 
-def backtest(pred, closes, a, open_thr, close_thr):
+def backtest(pred, prices, a, open_thr, close_thr):
     """Trade with the model's own position on precomputed predictions
-    (columns: the 4 ramps, the 2 gains). Price returns x leverage, fee per
-    open / close. Returns (gain %, positions)."""
+    (columns: the 4 ramps, the 2 gains); prices: (open, high, low, close)
+    per candle. The stop-loss (--stop %, 0: none) is checked on the high /
+    low of each candle (filled at its level, or at the open on a gap), then
+    the decision at the close. Price returns x leverage, fee per open /
+    close. Returns (gain %, positions)."""
     equity, pos, entry, n_pos = 1.0, 0, 0.0, 0
-    fee = a.fee / 100.0
-    for i in range(len(closes)):
+    fee, stop = a.fee / 100.0, getattr(a, "stop", 0.0) / 100.0
+    for i in range(len(prices)):
+        o, h, l, c = prices[i]
+        if pos and stop > 0:
+            level = entry * (1 - stop) if pos == 1 else entry * (1 + stop)
+            if (pos == 1 and l <= level) or (pos == -1 and h >= level):
+                fill = min(level, o) if pos == 1 else max(level, o)
+                equity *= max(1.0 + a.leverage * (fill / entry - 1.0) * pos - a.leverage * fee, 0.0)
+                pos = 0
         p = pred[i]
         if pos == 0:
             side = 0
@@ -248,27 +260,26 @@ def backtest(pred, closes, a, open_thr, close_thr):
             elif p[1] > open_thr and p[5] > a.min_gain:
                 side = -1
             if side:
-                pos, entry, n_pos = side, closes[i], n_pos + 1
+                pos, entry, n_pos = side, c, n_pos + 1
                 equity *= 1.0 - a.leverage * fee
         elif (pos == 1 and p[2] > close_thr) or (pos == -1 and p[3] > close_thr):
-            equity *= max(1.0 + a.leverage * (closes[i] / entry - 1.0) * pos - a.leverage * fee, 0.0)
+            equity *= max(1.0 + a.leverage * (c / entry - 1.0) * pos - a.leverage * fee, 0.0)
             pos = 0
     if pos:
-        equity *= max(1.0 + a.leverage * (closes[-1] / entry - 1.0) * pos, 0.0)
+        equity *= max(1.0 + a.leverage * (prices[-1][3] / entry - 1.0) * pos, 0.0)
     return (equity - 1.0) * 100.0, n_pos
 
 
-def random_trader(closes, a, seed):
-    rng, equity, pos, entry, n = random.Random(seed), 1.0, 0, 0.0, 0
-    fee = a.fee / 100.0
-    for c in closes:
-        if pos == 0 and rng.random() < 1 / 32:
-            pos, entry, n = rng.choice([1, -1]), c, n + 1
-            equity *= 1.0 - a.leverage * fee
-        elif pos and rng.random() < 1 / 32:
-            equity *= max(1.0 + a.leverage * (c / entry - 1.0) * pos - a.leverage * fee, 0.0)
-            pos = 0
-    return (equity - 1.0) * 100.0, n
+def random_trader(prices, a, seed):
+    """Random entries (1/32 per candle, random side) and exits (1/32), with
+    the same stop-loss and fees as the backtest."""
+    rng = random.Random(seed)
+    pred_open = [rng.random() < 1 / 32 for _ in range(len(prices))]
+    side = [rng.choice([1, -1]) for _ in range(len(prices))]
+    close = [rng.random() < 1 / 32 for _ in range(len(prices))]
+    pred = np.array([[float(pred_open[i] and side[i] == 1), float(pred_open[i] and side[i] == -1),
+                      float(close[i]), float(close[i]), 1.0, 1.0] for i in range(len(prices))])
+    return backtest(pred, prices, argparse.Namespace(**{**vars(a), "min_gain": 0.0}), 0.5, 0.5)
 
 
 # ---------------------------------------------------------------- main
@@ -299,6 +310,7 @@ def main():
                    help="open and close thresholds tried on the validation months")
     p.add_argument("--min-gain", type=float, default=0.0, help="backtest: minimum predicted gain (%%)")
     p.add_argument("--leverage", type=float, default=2.0)
+    p.add_argument("--stop", type=float, default=3.0, help="backtest stop-loss in %% of the entry (0: none)")
     p.add_argument("--fee", type=float, default=0.05, help="%% per open / close")
     p.add_argument("--threads", type=int, default=16)
     p.add_argument("--seed", type=int, default=1)
@@ -319,7 +331,8 @@ def main():
     if not data:
         sys.exit("no data")
     drop = POS + [c for c in a.drop_inputs.split(",") if c]
-    cols = [c for c in next(iter(data.values())).columns if c not in TARGETS + ["time_ms", "close", "month"] + drop]
+    cols = [c for c in next(iter(data.values())).columns
+            if c not in TARGETS + ["time_ms", "open", "high", "low", "close", "month"] + drop]
     raw = {s: df[cols].to_numpy(np.float32) for s, df in data.items()}
     y = {s: df[TARGETS].to_numpy(np.float32) for s, df in data.items()}
     rows = {k: [(s, i) for s, df in data.items() for i in np.flatnonzero(df["month"].map(lambda m: in_split(m, k)).to_numpy())]
@@ -404,7 +417,7 @@ def main():
         for s, df in market.items():
             sel = df["month"].map(lambda m: in_split(m, split)).to_numpy()
             if sel.any():
-                res[s] = backtest(preds[name][s][sel], df["close"].to_numpy()[sel], a, ot, ct)
+                res[s] = backtest(preds[name][s][sel], df[["open", "high", "low", "close"]].to_numpy()[sel], a, ot, ct)
         return res
 
     bt = {"chosen": {}, "validation": {}, "test": {}}
@@ -423,7 +436,7 @@ def main():
         if not sel.any():
             continue
         closes = df["close"].to_numpy()[sel]
-        rnd = [random_trader(closes, a, seed) for seed in range(50)]
+        rnd = [random_trader(df[["open", "high", "low", "close"]].to_numpy()[sel], a, seed) for seed in range(50)]
         line = {"buy_and_hold": float((closes[-1] / closes[0] - 1) * 100 * a.leverage),
                 "random_mean": float(np.mean([g for g, _ in rnd])), "random_best": float(np.max([g for g, _ in rnd])),
                 "random_positions": float(np.mean([n for _, n in rnd]))}
@@ -440,6 +453,8 @@ def main():
     np.savez(os.path.join(a.out, "norm.npz"), mean=norm.mean, std=norm.std, inputs=np.array(cols))
     if model is not None:
         torch.save(model.state_dict(), os.path.join(a.out, "tcn.pt"))
+    for name, m in gbm.items():
+        m.save_model(os.path.join(a.out, f"lightgbm_{name}.txt"))
     with open(os.path.join(a.out, "report.json"), "w") as f:
         json.dump(report, f, indent=2, default=str)
     print(f"report, model and normalisation in {a.out}", file=sys.stderr)
