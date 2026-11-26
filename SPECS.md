@@ -896,6 +896,8 @@ The user decides to trade; the advisor (crate `advisor`) answers for a proposed 
 - Horizons spanning a gap in the candles have no outcome.
 - **Example `advisor_eval`**: train, calibrate, then measure on an unseen test period: Brier score and skill against the training base rate, log loss, AUC, calibration bins, mean return of the trades proposed above 55 / 60 %, share of the test candles reaching each excursion quantile, calibration of P(target before stop).
 
+**Command `advise`** (example, live): the 15m candles of the symbol from a cache file, updated with the candles closed since (Binance); the advisor trained on the history but the last 120 days and calibrated on them; the AUC of the direction on those days decides the wording (below 0.55: no measurable edge; 0.55 – 0.60: weak edge; from 0.60: edge). The user types `long | short [TARGET% [STOP%]]` (or gives it on the command line); the answer, on the last closed candle, gives per horizon the direction probability with that wording, the favourable and adverse moves at 50 / 75 / 90 % in % and in price, and P(target before stop) when a target is given. The candles are refreshed before each answer.
+
 **Result** (SOL 15m; train 2022-01 .. 2024-08, calibration 2024-09 .. 12, test 2025-01 .. 04): the direction has no skill (AUC 0.51 – 0.53, Brier skill −0.1 to −1 % against the base rate of 44 – 52 %); the excursions are calibrated (the 50 / 75 / 90 % quantiles reached by 49 – 50 / 24 – 25 / 9 – 13 % of the test candles); P(+1.5 % before −1 % at 4 h) predicted 31 – 32 % observed 29 – 31 %.
 
 **Acceptance criteria**

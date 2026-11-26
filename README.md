@@ -375,6 +375,21 @@ buy and hold and random traders:
 cargo run --release -p select --example neuro -- --news tools/news/data/scores-2024.csv --out runs/neuro
 ```
 
+**`advise`** (crate `advisor`): the trade advisor on live SOL candles. Type
+a trade, get, for 1 h / 4 h / 24 h, the probability that the market moves your
+way (with an honest edge / no edge note), the best and worst moves to expect
+(50 / 75 / 90 % chances, in % and in price) and the chance of your target
+before your stop:
+
+```sh
+cargo run --release -p advisor --example advise
+> long            # long now
+> short 2         # short now, target 2 %
+> long 2 1        # long now, target 2 %, stop 1 %
+> quit
+cargo run --release -p advisor --example advise -- long 2 1   # one answer
+```
+
 **`advisor_eval`** (crate `advisor`): the trade advisor validated on an
 unseen period: direction probability (calibration, AUC, Brier skill),
 expected favourable / adverse moves (quantile coverage), target before stop:
@@ -515,6 +530,7 @@ crates/advisor/            trade advisor (direction probability, expected moves,
   src/lib.rs            samples (inputs + outcomes), Advisor (train, advise)
   src/logistic.rs       logistic regression, standardisation, Platt calibration
   examples/advisor_eval.rs    validation on an unseen test period
+  examples/advise.rs    interactive advisor on live Binance candles
 tools/news/                Python: past news (GDELT, CoinDesk, Hugging Face) scored by Laya
 tools/dataset/             build_2024.sh: training data of several assets (2024)
 tools/train/               Python: the network (LightGBM baseline, TCN), evaluation and backtest
