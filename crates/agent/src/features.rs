@@ -12,10 +12,12 @@
 //! memories), the current trade (state, unrealised P&L, durations).
 //!
 //! **Targets** ([`TARGETS`]):
-//! - `p_open_buy`, `p_open_sell`, `p_close`: linear ramps between
-//!   consecutive actions. An open is 1 on its candle and falls to 0 at the
-//!   close of its trade; before it, it rises from 0 at the previous close.
-//!   A close is the mirror. With `ramp = Some(k)`, a ramp lasts at most k
+//! - `p_open_buy`, `p_open_sell`, `p_close_long`, `p_close_short`: linear
+//!   ramps between consecutive actions. An open is 1 on its candle and falls
+//!   to 0 at the close of its trade; before it, it rises from 0 at the
+//!   previous close. A close is the mirror, in the column of the side of the
+//!   trade it closes (the network can then be given no position input: it
+//!   learns when the market suits opening or closing each side). With `ramp = Some(k)`, a ramp lasts at most k
 //!   candles (0 beyond); `None`: the whole segment.
 //! - `gain_long`, `gain_short`: price gain in % (minus the fees of an open
 //!   and a close) of a trade opened at this close and closed at the agent's
@@ -81,10 +83,11 @@ pub const INPUTS: [&str; 36] = [
 ];
 
 /// Names of the target columns, in order.
-pub const TARGETS: [&str; 7] = [
+pub const TARGETS: [&str; 8] = [
     "p_open_buy",
     "p_open_sell",
-    "p_close",
+    "p_close_long",
+    "p_close_short",
     "gain_long",
     "gain_short",
     "gain_mask",
@@ -210,43 +213,43 @@ fn ramp(distance: usize, segment: usize, cap: Option<usize>) -> f64 {
 }
 
 /// The targets of every candle (indices of `candles`).
-fn targets(candles: &[Candle], trades: &[Trade], p: &TargetParams) -> Vec<[f64; 7]> {
+fn targets(candles: &[Candle], trades: &[Trade], p: &TargetParams) -> Vec<[f64; 8]> {
     let n = candles.len();
     let close = |i: usize| f(candles[i].close);
     let last = candles.last().map_or(0.0, |c| f(c.close));
-    let mut out: Vec<[f64; 7]> = vec![[0.0; 7]; n];
+    let mut out: Vec<[f64; 8]> = vec![[0.0; 8]; n];
     // Default weight: candles after the last trade.
     for row in out.iter_mut() {
-        row[6] = 1.0;
+        row[7] = 1.0;
     }
     for (k, t) in trades.iter().enumerate() {
         let end = t.close.unwrap_or(n - 1);
         let prev_close = k.checked_sub(1).and_then(|j| trades[j].close).unwrap_or(0);
         let next_open = trades.get(k + 1).map_or(n - 1, |u| u.open);
-        let open_col = match t.side {
-            Side::Long => 0,
-            Side::Short => 1,
+        let (open_col, close_col) = match t.side {
+            Side::Long => (0, 2),
+            Side::Short => (1, 3),
         };
         let weight =
             (1.0 + t.gain(last, p.fee_pct) / p.weight_scale).clamp(p.weight_min, p.weight_max);
         // Flat before the open: the open rises; the weight of this trade.
         for (i, row) in out.iter_mut().enumerate().take(t.open + 1).skip(prev_close) {
             row[open_col] = row[open_col].max(ramp(t.open - i, t.open - prev_close, p.ramp));
-            row[6] = weight;
+            row[7] = weight;
         }
         // In the trade: the open falls, the close rises.
         for (i, row) in out.iter_mut().enumerate().take(end + 1).skip(t.open) {
             row[open_col] = row[open_col].max(ramp(i - t.open, end - t.open, p.ramp));
             if t.close.is_some() {
-                row[2] = row[2].max(ramp(end - i, end - t.open, p.ramp));
+                row[close_col] = row[close_col].max(ramp(end - i, end - t.open, p.ramp));
             }
-            row[6] = weight;
+            row[7] = weight;
         }
         // Flat after the close: the close falls.
         if let Some(c) = t.close {
             let stop = next_open.max(c);
             for (i, row) in out.iter_mut().enumerate().take(stop + 1).skip(c) {
-                row[2] = row[2].max(ramp(i - c, stop - c, p.ramp));
+                row[close_col] = row[close_col].max(ramp(i - c, stop - c, p.ramp));
             }
         }
     }
@@ -262,9 +265,9 @@ fn targets(candles: &[Candle], trades: &[Trade], p: &TargetParams) -> Vec<[f64; 
         }
         if let Some(&(_, exit)) = closes.get(next) {
             let r = (exit / close(i) - 1.0) * 100.0;
-            row[3] = r - 2.0 * p.fee_pct;
-            row[4] = -r - 2.0 * p.fee_pct;
-            row[5] = 1.0;
+            row[4] = r - 2.0 * p.fee_pct;
+            row[5] = -r - 2.0 * p.fee_pct;
+            row[6] = 1.0;
         }
     }
     out
@@ -528,7 +531,7 @@ mod tests {
     }
 
     /// Short opened at 10, closed at 20; long opened at 30, closed at 40.
-    fn example(ramp: Option<usize>) -> (Vec<Candle>, Vec<[f64; 7]>) {
+    fn example(ramp: Option<usize>) -> (Vec<Candle>, Vec<[f64; 8]>) {
         let cs = candles(50, |i| (i as f64 * 0.3).sin());
         let events = [
             ev(&cs, 10, EventKind::Open(Side::Short)),
@@ -546,7 +549,8 @@ mod tests {
 
     const BUY: usize = 0;
     const SELL: usize = 1;
-    const CLOSE: usize = 2;
+    const CLOSE_SHORT: usize = 3;
+    const CLOSE_LONG: usize = 2;
 
     #[test]
     fn linear_ramps_between_consecutive_actions() {
@@ -557,13 +561,21 @@ mod tests {
         assert_eq!(t[5][SELL], 0.5);
         // The close: 0 at the open, 0.5 halfway, 1 at the close, then falling
         // to 0 at the next open.
-        assert_eq!((t[10][CLOSE], t[15][CLOSE], t[20][CLOSE]), (0.0, 0.5, 1.0));
-        assert_eq!((t[25][CLOSE], t[30][CLOSE]), (0.5, 0.0));
+        assert_eq!(
+            (t[10][CLOSE_SHORT], t[15][CLOSE_SHORT], t[20][CLOSE_SHORT]),
+            (0.0, 0.5, 1.0)
+        );
+        assert_eq!((t[25][CLOSE_SHORT], t[30][CLOSE_SHORT]), (0.5, 0.0));
+        // The short's close is not a long's close; the long (30 -> 40) has its own.
+        assert_eq!(
+            (t[20][CLOSE_LONG], t[35][CLOSE_LONG], t[40][CLOSE_LONG]),
+            (0.0, 0.5, 1.0)
+        );
         // The next long rises from the close (20) to its open (30).
         assert_eq!((t[20][BUY], t[25][BUY], t[30][BUY]), (0.0, 0.5, 1.0));
         // In a trade, open + close = 1 without a cap.
         for row in &t[10..=20] {
-            assert!((row[SELL] + row[CLOSE] - 1.0).abs() < 1e-12);
+            assert!((row[SELL] + row[CLOSE_SHORT] - 1.0).abs() < 1e-12);
         }
     }
 
@@ -575,7 +587,12 @@ mod tests {
             (1.0, 0.5, 0.0, 0.0)
         );
         assert_eq!(
-            (t[18][CLOSE], t[19][CLOSE], t[20][CLOSE], t[21][CLOSE]),
+            (
+                t[18][CLOSE_SHORT],
+                t[19][CLOSE_SHORT],
+                t[20][CLOSE_SHORT],
+                t[21][CLOSE_SHORT]
+            ),
             (0.0, 0.5, 1.0, 0.5)
         );
         assert_eq!((t[28][BUY], t[29][BUY], t[25][BUY]), (0.0, 0.5, 0.0));
@@ -587,16 +604,16 @@ mod tests {
         let c = |i: usize| f(cs[i].close);
         // At 12: a trade closed at the next close (20).
         let r = (c(20) / c(12) - 1.0) * 100.0;
-        assert!((t[12][3] - (r - 0.1)).abs() < 1e-9);
-        assert!((t[12][4] - (-r - 0.1)).abs() < 1e-9);
-        assert_eq!(t[12][5], 1.0);
+        assert!((t[12][4] - (r - 0.1)).abs() < 1e-9);
+        assert!((t[12][5] - (-r - 0.1)).abs() < 1e-9);
+        assert_eq!(t[12][6], 1.0);
         // After the last close: no later close, masked.
-        assert_eq!(t[45][5], 0.0);
+        assert_eq!(t[45][6], 0.0);
         // Weight of the short's candles: 1 + its gain / 5 (clamped).
         let g = -((c(20) / c(10) - 1.0) * 100.0) - 0.1;
         let w = (1.0 + g / 5.0).clamp(0.1, 5.0);
-        assert!((t[15][6] - w).abs() < 1e-9);
-        assert_eq!(t[45][6], 1.0, "after the last trade");
+        assert!((t[15][7] - w).abs() < 1e-9);
+        assert_eq!(t[45][7], 1.0, "after the last trade");
     }
 
     #[test]

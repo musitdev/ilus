@@ -22,7 +22,9 @@
 //! best of N random traders) is at least M. Their features go to the same file
 //! (column `agent`, 0 = the best), their weight multiplied by
 //! `1 + margin / 100` (at most 3) when N > 1; trades of the others in
-//! `YYYY-MM_events_a<k>.csv`; one line per agent in `months.csv`.
+//! `YYYY-MM_events_a<k>.csv`; one line per agent in `months.csv`. When no
+//! agent is kept, the best one's rows are written with weight 0 (the
+//! month's candles stay available as inputs, without effect on the loss).
 //!
 //! `--market-news-only`: for another asset than SOL, the relevance of a news
 //! item is its market-moving probability only (the Solana news are noise).
@@ -214,6 +216,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let _ = writeln!(summary, ",\"{}\"", agent.result.params);
         }
+        let kept = parts.len();
+        if parts.is_empty() {
+            // No agent kept: the best one's rows with weight 0 (no effect on
+            // the loss), so that the month's candles stay in the market
+            // series (inputs and backtest).
+            let mut rows = features(
+                &candles,
+                &news,
+                &best.result.account.events,
+                from,
+                to,
+                &TargetParams {
+                    fee_pct: account.fee_pct.to_f64().unwrap_or(0.05),
+                    ..target
+                },
+            )?;
+            for r in &mut rows {
+                if let Some(w) = r.targets.last_mut() {
+                    *w = 0.0;
+                }
+            }
+            parts.push((0, rows));
+        }
         std::fs::write(
             out.join(format!("{name}_features.csv")),
             features_csv_agents(&parts),
@@ -227,7 +252,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             a.stops,
             rand_at(0).round_dp(1),
             (best.score - rand_at(0)).round_dp(1),
-            parts.len(),
+            kept,
             agents.len()
         );
     }

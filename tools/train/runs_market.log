@@ -1,0 +1,35 @@
+train: 1609728 rows (2024-01 .. 2024-09)
+val: 113088 rows (2024-10 .. 2024-10)
+test: 323712 rows (2024-11 .. 2024-12)
+  LightGBM p_open_buy    test MAE 0.0751  corr 0.156
+  LightGBM p_open_sell   test MAE 0.0700  corr 0.077
+  LightGBM p_close_long  test MAE 0.0705  corr 0.115
+  LightGBM p_close_short test MAE 0.0649  corr 0.086
+  LightGBM gain_long     test MAE 6.9975  corr 0.006
+  LightGBM gain_short    test MAE 6.9789  corr 0.011
+  epoch 1: train 0.4246  val 0.3591  (239 s)
+  epoch 2: train 0.3542  val 0.4626  (241 s)
+  epoch 3: train 0.3233  val 0.4170  (240 s)
+  epoch 4: train 0.3092  val 0.4994  (240 s)
+  lightgbm p_open_buy    corr 0.156  actions 314: recall 0.00  precision nan (0 predicted)
+  lightgbm p_open_sell   corr 0.076  actions 268: recall 0.00  precision nan (0 predicted)
+  lightgbm p_close_long  corr 0.118  actions 305: recall 0.00  precision nan (0 predicted)
+  lightgbm p_close_short corr 0.085  actions 263: recall 0.00  precision 1.00 (1 predicted)
+  lightgbm gain_long     corr 0.009  sign accuracy 0.52
+  lightgbm gain_short    corr 0.016  sign accuracy 0.54
+  tcn      p_open_buy    corr 0.143  actions 314: recall 0.00  precision nan (0 predicted)
+  tcn      p_open_sell   corr 0.173  actions 268: recall 0.00  precision nan (0 predicted)
+  tcn      p_close_long  corr 0.159  actions 305: recall 0.00  precision nan (0 predicted)
+  tcn      p_close_short corr 0.156  actions 263: recall 0.00  precision nan (0 predicted)
+  tcn      gain_long     corr 0.059  sign accuracy 0.55
+  tcn      gain_short    corr 0.058  sign accuracy 0.55
+  lightgbm: thresholds open 0.3 / close 0.2 chosen on validation (mean gain +7.2%)
+  tcn: thresholds open 0.3 / close 0.2 chosen on validation (mean gain +10.2%)
+  test AVAX : buy_and_hold +85.1%, random_mean -13.1%, random_best +221.3%, random_positions +90.0, lightgbm +36.4%, lightgbm_positions +1.0, tcn -13.8%, tcn_positions +1.0
+  test BTC  : buy_and_hold +65.6%, random_mean -10.0%, random_best +61.7%, random_positions +90.0, lightgbm +0.0%, lightgbm_positions +0.0, tcn +0.0%, tcn_positions +0.0
+  test ETH  : buy_and_hold +64.1%, random_mean -12.7%, random_best +68.9%, random_positions +90.0, lightgbm -2.3%, lightgbm_positions +1.0, tcn -3.1%, tcn_positions +1.0
+  test NEAR : buy_and_hold +40.8%, random_mean -13.3%, random_best +99.5%, random_positions +90.0, lightgbm +2.0%, lightgbm_positions +1.0, tcn -11.1%, tcn_positions +1.0
+  test SOL  : buy_and_hold +24.0%, random_mean -10.3%, random_best +66.1%, random_positions +90.0, lightgbm +0.0%, lightgbm_positions +0.0, tcn -2.5%, tcn_positions +1.0
+  test SUI  : buy_and_hold +213.3%, random_mean -19.3%, random_best +128.3%, random_positions +90.0, lightgbm +12.3%, lightgbm_positions +1.0, tcn +2.3%, tcn_positions +1.0
+  test XLM  : buy_and_hold +518.6%, random_mean -10.8%, random_best +633.4%, random_positions +90.0, lightgbm +30.8%, lightgbm_positions +3.0, tcn -20.8%, tcn_positions +1.0
+report, model and normalisation in runs/market
