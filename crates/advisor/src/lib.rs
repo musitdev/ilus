@@ -16,6 +16,7 @@
 //! later one; [`Advisor::advise`] answers for one candle.
 
 pub mod logistic;
+pub mod rules;
 
 use agent::Side;
 use agent::features::{INPUTS, TargetParams, features};

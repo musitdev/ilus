@@ -390,6 +390,7 @@ cargo run --release -p advisor --example advise
 > long 2 1        # long now, target 2 %, stop 1 %
 > quit
 cargo run --release -p advisor --example advise -- 2 1   # one answer
+cargo run --release -p advisor --example advise -- --rules runs/neuro-1/network.txt   # + the rules model
 ```
 
 **`advisor_eval`** (crate `advisor`): the trade advisor validated on an
@@ -531,6 +532,7 @@ crates/agent/              the multi-rule agent
 crates/advisor/            trade advisor (direction probability, expected moves, target / stop odds)
   src/lib.rs            samples (inputs + outcomes), Advisor (train, advise)
   src/logistic.rs       logistic regression, standardisation, Platt calibration
+  src/rules.rs          the state of an agent's rules as inputs, weighted by its weights
   examples/advisor_eval.rs    validation on an unseen test period
   examples/advise.rs    interactive advisor on live Binance candles
   examples/rules_eval.rs      do the agent's rule states help predict the direction?
