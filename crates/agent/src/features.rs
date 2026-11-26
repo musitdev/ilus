@@ -456,6 +456,26 @@ pub fn features(
     Ok(rows)
 }
 
+/// Rows of several agents as one CSV: `time_ms`, `agent`, the inputs, the
+/// targets; each agent's rows in time order, the agents one after the other.
+pub fn to_csv_agents(agents: &[(usize, Vec<FeatureRow>)]) -> String {
+    let mut s = String::from("time_ms,agent");
+    for name in INPUTS.iter().chain(TARGETS.iter()) {
+        let _ = write!(s, ",{name}");
+    }
+    s.push('\n');
+    for (agent, rows) in agents {
+        for r in rows {
+            let _ = write!(s, "{},{agent}", r.time.timestamp_millis());
+            for x in r.inputs.iter().chain(&r.targets) {
+                let _ = write!(s, ",{x:.6}");
+            }
+            s.push('\n');
+        }
+    }
+    s
+}
+
 /// Rows as CSV: `time_ms`, the inputs, the targets.
 pub fn to_csv(rows: &[FeatureRow]) -> String {
     let mut s = String::from("time_ms");

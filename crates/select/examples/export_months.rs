@@ -16,6 +16,14 @@
 //! [--news scores.csv] [--out dataset] [--months 12] [--start 2025-11-01] [--population 32]
 //! [--generations 30] [--leverage 2] [--fee 0.05] [--ramp 8] [--market-news-only]`
 //!
+//! `--top N` (default 1): the N best agents with different trades (from
+//! every genome evaluated); `--min-margin M`: only those whose margin over
+//! the random trader of the same rank (the k-th best agent against the k-th
+//! best of N random traders) is at least M. Their features go to the same file
+//! (column `agent`, 0 = the best), their weight multiplied by
+//! `1 + margin / 100` (at most 3) when N > 1; trades of the others in
+//! `YYYY-MM_events_a<k>.csv`; one line per agent in `months.csv`.
+//!
 //! `--market-news-only`: for another asset than SOL, the relevance of a news
 //! item is its market-moving probability only (the Solana news are noise).
 
@@ -25,7 +33,7 @@ use std::path::PathBuf;
 use agent::account::AccountParams;
 use agent::candles::from_csv;
 use agent::dataset::{events_csv, label, to_csv};
-use agent::features::{TargetParams, features, to_csv as features_csv};
+use agent::features::{TargetParams, features, to_csv_agents as features_csv_agents};
 use agent::genome::GENES;
 use agent::news::read_scores;
 use agent::simulate::SimConfig;
@@ -34,7 +42,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal_macros::dec;
 use select::EvolveConfig;
-use select::month::{best_random, evolve_month, positions};
+use select::month::{evolve_month_top, positions, random_scores};
 use select::score::Activity;
 use trading::candle::Candle;
 
@@ -59,6 +67,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut target = TargetParams::default();
     let mut market_news_only = false;
+    let mut top = 1usize;
+    let mut min_margin = None::<Decimal>;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         if flag == "--market-news-only" {
@@ -76,6 +86,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--generations" => evolve_cfg.generations = v.parse()?,
             "--leverage" => account.leverage = v.parse()?,
             "--fee" => account.fee_pct = v.parse()?,
+            "--top" => top = v.parse::<usize>()?.max(1),
+            "--min-margin" => min_margin = Some(v.parse()?),
             "--ramp" => {
                 let k: usize = v.parse()?;
                 target.ramp = (k > 0).then_some(k);
@@ -102,7 +114,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&out)?;
 
     let mut summary = String::from(
-        "month,score,gain_pct,positions,stops,liquidations,min_equity,random_best_score,margin,evaluations",
+        "month,agent,score,gain_pct,positions,stops,liquidations,min_equity,random_same_rank_score,margin,evaluations",
     );
     for g in GENES {
         let _ = write!(summary, ",{}", g.name);
@@ -121,8 +133,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             seed: u64::from(k) + 1,
             ..evolve_cfg
         };
-        let best = evolve_month(&candles, &news, &cfg, &ecfg, &activity, &[])?;
-        let (rand, _) = best_random(
+        let agents = evolve_month_top(&candles, &news, &cfg, &ecfg, &activity, &[], top)?;
+        let best = agents.first().ok_or("no agent")?;
+        // Random traders, best first: the k-th agent is compared with the
+        // k-th random trader (the same chances of luck).
+        let rand = random_scores(
             &candles,
             from,
             to,
@@ -131,63 +146,89 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             best.evaluations,
             1000 + u64::from(k),
         )?;
-        let a = &best.result.account;
-        let margin = best.score - rand.0;
-
+        let rand_at = |rank: usize| rand.get(rank).copied().unwrap_or(Decimal::ZERO);
         let month: Vec<Candle> = candles
             .iter()
             .filter(|c| c.open_time >= from && c.open_time < to)
             .cloned()
             .collect();
+        // The best agent: labelled candles and trades, as before.
         std::fs::write(
             out.join(format!("{name}.csv")),
-            to_csv(&label(&month, &a.events)),
+            to_csv(&label(&month, &best.result.account.events)),
         )?;
         std::fs::write(
             out.join(format!("{name}_events.csv")),
-            events_csv(&a.events),
+            events_csv(&best.result.account.events),
         )?;
-        let rows = features(
-            &candles,
-            &news,
-            &a.events,
-            from,
-            to,
-            &TargetParams {
-                fee_pct: account.fee_pct.to_f64().unwrap_or(0.05),
-                ..target
-            },
-        )?;
+        // Features of every agent kept (margin over the best random trader
+        // at least --min-margin), weighted by 1 + margin / 100 (at most 3).
+        let mut parts = Vec::new();
+        for (rank, agent) in agents.iter().enumerate() {
+            let margin = agent.score - rand_at(rank);
+            if min_margin.is_some_and(|m| margin < m) {
+                continue;
+            }
+            let a = &agent.result.account;
+            if rank > 0 {
+                std::fs::write(
+                    out.join(format!("{name}_events_a{rank}.csv")),
+                    events_csv(&a.events),
+                )?;
+            }
+            let factor = (1.0 + margin.to_f64().unwrap_or(0.0) / 100.0).clamp(0.1, 3.0);
+            let mut rows = features(
+                &candles,
+                &news,
+                &a.events,
+                from,
+                to,
+                &TargetParams {
+                    fee_pct: account.fee_pct.to_f64().unwrap_or(0.05),
+                    ..target
+                },
+            )?;
+            if top > 1 {
+                for r in &mut rows {
+                    if let Some(w) = r.targets.last_mut() {
+                        *w *= factor;
+                    }
+                }
+            }
+            parts.push((rank, rows));
+            let _ = write!(
+                summary,
+                "{name},{rank},{},{},{},{},{},{},{},{},{}",
+                agent.score.round_dp(4),
+                agent.result.gain_pct().round_dp(4),
+                positions(a),
+                a.stops,
+                a.liquidations,
+                a.min_equity.round_dp(2),
+                rand_at(rank).round_dp(4),
+                margin.round_dp(4),
+                agent.evaluations
+            );
+            for g in &agent.genome {
+                let _ = write!(summary, ",{g:.6}");
+            }
+            let _ = writeln!(summary, ",\"{}\"", agent.result.params);
+        }
         std::fs::write(
             out.join(format!("{name}_features.csv")),
-            features_csv(&rows),
+            features_csv_agents(&parts),
         )?;
-
-        let _ = write!(
-            summary,
-            "{name},{},{},{},{},{},{},{},{},{}",
-            best.score.round_dp(4),
-            best.result.gain_pct().round_dp(4),
-            positions(a),
-            a.stops,
-            a.liquidations,
-            a.min_equity.round_dp(2),
-            rand.0.round_dp(4),
-            margin.round_dp(4),
-            best.evaluations
-        );
-        for g in &best.genome {
-            let _ = write!(summary, ",{g:.6}");
-        }
-        let _ = writeln!(summary, ",\"{}\"", best.result.params);
+        let a = &best.result.account;
         println!(
-            "{name:<8} {:>9} {:>+8}% {:>5} {:>6} {:>12} {:>+9}",
+            "{name:<8} {:>9} {:>+8}% {:>5} {:>6} {:>12} {:>+9}  agents kept {}/{}",
             best.score.round_dp(1),
             best.result.gain_pct().round_dp(1),
             positions(a),
             a.stops,
-            rand.0.round_dp(1),
-            margin.round_dp(1)
+            rand_at(0).round_dp(1),
+            (best.score - rand_at(0)).round_dp(1),
+            parts.len(),
+            agents.len()
         );
     }
     std::fs::write(out.join("months.csv"), summary)?;

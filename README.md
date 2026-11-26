@@ -355,7 +355,8 @@ cargo run --release -p select --example export_months -- --candles year.csv --ou
 ```
 
 **Training data on several assets** (`tools/dataset/build_2024.sh`): SOL,
-BTC, NEAR, SUI and XLM, the 12 months of 2024 each (candles fetched once by
+BTC, NEAR, SUI, XLM, ETH and AVAX, the 12 months of 2024 each, the 10 best
+agents of each month that beat the random trader of the same rank (candles fetched once by
 the `fetch_candles` example, news for every asset, only the market-moving
 ones for the assets other than SOL):
 

@@ -45,7 +45,8 @@ POS = ["pos_flat", "pos_long", "pos_short", "pos_pnl", "pos_age"]
 
 
 def load(data_dir, assets):
-    """Per asset: one DataFrame of every month (time order) with the close."""
+    """Per (asset, agent): one DataFrame of every month (time order) with the
+    close. Without an `agent` column (one agent per month), agent 0."""
     out = {}
     for asset in assets:
         files = sorted(glob.glob(os.path.join(data_dir, asset, "*_features.csv")))
@@ -56,17 +57,24 @@ def load(data_dir, assets):
         for f in files:
             month = os.path.basename(f)[:7]
             df = pd.read_csv(f)
+            if df.empty:
+                continue
+            if "agent" not in df.columns:
+                df["agent"] = 0
             prices = pd.read_csv(os.path.join(data_dir, asset, f"{month}.csv"), usecols=["open_time_ms", "close"])
             df = df.merge(prices, left_on="time_ms", right_on="open_time_ms", how="left").drop(columns="open_time_ms")
             df["month"] = month
             parts.append(df)
-        df = pd.concat(parts, ignore_index=True).sort_values("time_ms").reset_index(drop=True)
-        out[asset] = df
+        if not parts:
+            continue
+        df = pd.concat(parts, ignore_index=True)
+        for agent, g in df.groupby("agent"):
+            out[f"{asset}#{int(agent)}"] = g.drop(columns="agent").sort_values("time_ms").reset_index(drop=True)
     return out
 
 
-def inputs_of(df):
-    return [c for c in df.columns if c not in TARGETS + ["time_ms", "close", "month"]]
+def inputs_of(df, drop):
+    return [c for c in df.columns if c not in TARGETS + ["time_ms", "close", "month", "agent"] + drop]
 
 
 class Norm:
@@ -153,9 +161,10 @@ def train_tcn(data, train_idx, val_idx, a):
     for epoch in range(a.epochs):
         model.train()
         random.Random(a.seed + epoch).shuffle(train_idx)
+        epoch_idx = train_idx[: a.epoch_samples] if a.epoch_samples else train_idx
         t0, total, n = time.time(), 0.0, 0
-        for k in range(0, len(train_idx), a.batch):
-            xb, yb = batch(train_idx[k : k + a.batch])
+        for k in range(0, len(epoch_idx), a.batch):
+            xb, yb = batch(epoch_idx[k : k + a.batch])
             opt.zero_grad()
             loss = loss_of(xb, yb)
             loss.backward()
@@ -201,7 +210,7 @@ def corr(a, b):
     return float(np.corrcoef(a, b)[0, 1]) if len(a) > 2 and np.std(a) > 0 and np.std(b) > 0 else float("nan")
 
 
-def backtest(df, raw, norm, col, predict, w, a):
+def backtest(df, raw, norm, col, predict, w, a, threshold):
     """Trade the rows of df with the model's own position: flat -> open long
     (short) when p_open_buy (sell) > thr and the predicted gain > min_gain;
     in position -> close when p_close > thr. Price returns x leverage, fee
@@ -212,24 +221,29 @@ def backtest(df, raw, norm, col, predict, w, a):
     closes = df["close"].to_numpy()
     for i in range(len(df)):
         # The position inputs of this candle: the model's own trade.
-        raw[i, col["pos_flat"]] = float(pos == 0)
-        raw[i, col["pos_long"]] = float(pos == 1)
-        raw[i, col["pos_short"]] = float(pos == -1)
-        raw[i, col["pos_pnl"]] = (closes[i] / entry - 1.0) * pos if pos else 0.0
-        raw[i, col["pos_age"]] = math.log1p(i - entry_i if pos else i - last_close)
+        values = {
+            "pos_flat": float(pos == 0),
+            "pos_long": float(pos == 1),
+            "pos_short": float(pos == -1),
+            "pos_pnl": (closes[i] / entry - 1.0) * pos if pos else 0.0,
+            "pos_age": math.log1p(i - entry_i if pos else i - last_close),
+        }
+        for name, v in values.items():
+            if name in col:  # unless dropped with --drop-inputs
+                raw[i, col[name]] = v
         if i < w - 1:
             continue
         ramps, gains = predict(norm(raw[i - w + 1 : i + 1]))
         if pos == 0:
             side = 0
-            if ramps[0] > a.threshold and gains[0] > a.min_gain:
+            if ramps[0] > threshold and gains[0] > a.min_gain:
                 side = 1
-            elif ramps[1] > a.threshold and gains[1] > a.min_gain:
+            elif ramps[1] > threshold and gains[1] > a.min_gain:
                 side = -1
             if side:
                 pos, entry, entry_i, n_pos = side, closes[i], i, n_pos + 1
                 equity *= 1.0 - a.leverage * fee
-        elif ramps[2] > a.threshold:
+        elif ramps[2] > threshold:
             r = (closes[i] / entry - 1.0) * pos
             equity *= max(1.0 + a.leverage * r - a.leverage * fee, 0.0)
             pos, last_close = 0, i
@@ -272,7 +286,10 @@ def main():
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--gain-scale", type=float, default=5.0, help="gains (%%) divided by this in the loss")
     p.add_argument("--gain-weight", type=float, default=0.5, help="weight of the gain loss")
-    p.add_argument("--threshold", type=float, default=0.7, help="backtest: ramp threshold")
+    p.add_argument("--thresholds", default="0.3,0.4,0.5,0.6,0.7,0.8",
+                   help="backtest: ramp thresholds tried on the validation months (the best is used on test)")
+    p.add_argument("--drop-inputs", default="", help="inputs not given to the models, e.g. pos_age")
+    p.add_argument("--epoch-samples", type=int, default=400000, help="training windows per epoch (0: all)")
     p.add_argument("--min-gain", type=float, default=0.0, help="backtest: minimum predicted gain (%%)")
     p.add_argument("--leverage", type=float, default=2.0)
     p.add_argument("--fee", type=float, default=0.05, help="%% per open / close")
@@ -293,7 +310,8 @@ def main():
     data = load(a.data, a.assets.split(","))
     if not data:
         sys.exit("no data")
-    cols = inputs_of(next(iter(data.values())))
+    drop = [c for c in a.drop_inputs.split(",") if c]
+    cols = inputs_of(next(iter(data.values())), drop)
     col = {c: i for i, c in enumerate(cols)}
     raw = {s: df[cols].to_numpy(np.float32) for s, df in data.items()}
     y = {s: df[TARGETS].to_numpy(np.float32) for s, df in data.items()}
@@ -356,7 +374,7 @@ def main():
         for j, name in ((3, "gain_long"), (4, "gain_short")):
             tcn_report[name]["sign_accuracy"] = float(np.mean(np.sign(pr[m, j]) == np.sign(yt[m, j])))
         for j, name in enumerate(RAMPS):
-            rec, prec, n_true, n_pred = peaks_match(pr[:, j], yt[:, j], a.threshold, 2)
+            rec, prec, n_true, n_pred = peaks_match(pr[:, j], yt[:, j], 0.5, 2)
             tcn_report[name].update({"recall": rec, "precision": prec, "actions": n_true, "predicted": n_pred})
             print(f"  TCN      {name:<12} actions {n_true}: recall {rec:.2f}  precision {prec:.2f} ({n_pred} predicted)", file=sys.stderr)
         report["tcn"] = tcn_report
@@ -366,23 +384,55 @@ def main():
                 logits, gains = model(torch.from_numpy(window[None]))
             return torch.sigmoid(logits)[0].numpy(), gains[0].numpy() * a.gain_scale
 
-    # ---- backtest on the test months, per asset
-    bt = {}
-    for s, df in data.items():
-        idx = [i for t, i in rows["test"] if t == s]
+    # ---- backtests: thresholds chosen on the validation months, measured on
+    # the test months; one series per asset (agent 0: the inputs of the
+    # agents differ only by the position, recomputed by the backtest).
+    models = {"lightgbm": (gbm_predict, 1)}
+    if model is not None:
+        models["tcn"] = (tcn_predict, a.window)
+    thresholds = [float(t) for t in a.thresholds.split(",")]
+
+    def run(split, name, thr):
+        predict, w = models[name]
+        out = {}
+        for key, df in data.items():
+            if not key.endswith("#0"):
+                continue
+            idx = [i for t, i in rows[split] if t == key]
+            if not idx:
+                continue
+            lo, hi = max(idx[0] - a.window + 1, 0), idx[-1] + 1
+            sub, sub_raw = df.iloc[lo:hi].reset_index(drop=True), raw[key][lo:hi]
+            out[key.split("#")[0]] = backtest(sub, sub_raw, norm, col, predict, w, a, thr)
+        return out
+
+    bt = {"chosen_threshold": {}, "validation": {}, "test": {}}
+    for name in models:
+        val = {thr: run("val", name, thr) for thr in thresholds}
+        mean = {thr: float(np.mean([g for g, _ in v.values()])) if v else -1e9 for thr, v in val.items()}
+        best = max(mean, key=mean.get)
+        bt["chosen_threshold"][name] = best
+        bt["validation"][name] = {str(t): m for t, m in mean.items()}
+        bt["test"][name] = run("test", name, best)
+        print(f"  {name}: validation mean gain per threshold " + ", ".join(f"{t} {m:+.1f}%" for t, m in mean.items())
+              + f" -> {best}", file=sys.stderr)
+    for key, df in data.items():
+        if not key.endswith("#0"):
+            continue
+        asset = key.split("#")[0]
+        idx = [i for t, i in rows["test"] if t == key]
         if not idx:
             continue
-        lo, hi = max(idx[0] - a.window + 1, 0), idx[-1] + 1
-        sub, sub_raw = df.iloc[lo:hi].reset_index(drop=True), raw[s][lo:hi]
-        closes = sub["close"].to_numpy()[idx[0] - lo :]
-        res = {"buy_and_hold": float((closes[-1] / closes[0] - 1) * 100 * a.leverage)}
+        closes = df["close"].to_numpy()[idx[0] : idx[-1] + 1]
         rnd = [random_trader(closes, a, seed)[0] for seed in range(50)]
-        res["random_mean"], res["random_best"] = float(np.mean(rnd)), float(np.max(rnd))
-        res["lightgbm"] = backtest(sub, sub_raw, norm, col, gbm_predict, 1, a)
-        if model is not None:
-            res["tcn"] = backtest(sub, sub_raw, norm, col, tcn_predict, a.window, a)
-        bt[s] = res
-        print(f"  backtest {s}: " + ", ".join(f"{k} {v[0] if isinstance(v, tuple) else v:+.1f}%" for k, v in res.items()), file=sys.stderr)
+        line = {"buy_and_hold": float((closes[-1] / closes[0] - 1) * 100 * a.leverage),
+                "random_mean": float(np.mean(rnd)), "random_best": float(np.max(rnd))}
+        for name in models:
+            g, n = bt["test"][name].get(asset, (float("nan"), 0))
+            line[name] = g
+            line[f"{name}_positions"] = n
+        bt["test"][asset] = line
+        print(f"  test {asset}: " + ", ".join(f"{k} {v:+.1f}{'' if 'positions' in k else '%'}" for k, v in line.items()), file=sys.stderr)
     report["backtest"] = bt
 
     os.makedirs(a.out, exist_ok=True)
