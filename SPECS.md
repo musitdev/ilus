@@ -990,6 +990,23 @@ No measurable improvement: the gap changes sign with the fitness and its interva
 - [ ] True range and ATR (Wilder, simple) as specified; the bands tighten only while the trend holds; the trend flips on a break of the previous band.
 - [ ] The condition signals the changes of trend only; the voter opens the new side and exits the other.
 
+### F24 — Our rules on long timeframes
+
+Do the agent's rules (Supertrend off) trade better on 4 h or 1 d candles? `advisor::segments::aggregate` builds candles of N minutes from the 15m ones (periods aligned on UTC, complete ones only); the agent runs on them unchanged (every period of a rule then counted in those candles). Example `timeframe_eval` (crate `advisor`): segments of `--months` calendar months, real + mirrored, shuffled into 3 folds; per fold and timeframe an agent evolved on the other segments (48 × 40, the same seed, fitness the mean log gain: no activity requirement), tested on the fold; the same segments for every timeframe (after the history of the slowest agent at 1 d); reference: the Supertrend alone on the same candles (ATR 10 × 3). 2x, fee 0.05 %, SOL.
+
+Mean log gain per segment on the unseen segments, real + mirrored, with its 95 % interval:
+
+| timeframe | 1-month segments (48): evolved agent | Supertrend alone | 3-month segments (15): evolved agent | Supertrend alone |
+|---|---|---|---|---|
+| 15m | −4.5 [−12.3, +3.3] | −22.6 [−29.7, −15.4] | +16.3 [−1.6, +34.2] | −52.6 [−74.6, −30.6] |
+| 4h | −3.7 [−10.4, +3.1] | +1.9 [−4.6, +8.3] | −21.1 [−42.3, +0.1] | +8.1 [−8.1, +24.4] |
+| 1d | −5.8 [−12.7, +1.2] | +4.2 [−0.2, +8.7] | −19.7 [−33.3, −6.0] | +12.0 [−1.1, +25.1] |
+
+Our rules do not trade better on long timeframes: at 4 h and 1 d the evolved agents are not better than at 15m, and worse on 3-month segments (1 d significantly negative). The Supertrend alone keeps its positive sign at 4 h and 1 d (both ways, real and mirrored) without reaching significance. The 15m agent on 3-month segments (+16.3) is the only near-significant positive result: 15 segments only, to be confirmed (other seeds, other assets) before any conclusion.
+
+**Acceptance criteria**
+- [ ] `aggregate` builds the complete, clock-aligned periods only (open of the first candle, extremes, close of the last, summed volume).
+
 ## 8. Interfaces
 - **Configuration**: none. Rules are defined in Rust code (`main.rs` or a `rules` module). Changing rules requires a rebuild.
 - **CLI**: to be defined (at least: start the bot).

@@ -132,6 +132,43 @@ pub fn cut_months(
     out
 }
 
+/// Candles of `minutes` (a multiple of 15) from sorted 15m candles: the
+/// periods aligned on the clock (UTC), complete ones only (a period with a
+/// missing candle is dropped).
+pub fn aggregate(candles: &[Candle], minutes: i64) -> Vec<Candle> {
+    let per = usize::try_from(minutes / 15).unwrap_or(1).max(1);
+    if per == 1 {
+        return candles.to_vec();
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < candles.len() {
+        let start = candles[i].open_time;
+        if start.timestamp().rem_euclid(minutes * 60) != 0 {
+            i += 1;
+            continue;
+        }
+        let Some(group) = candles.get(i..i + per) else {
+            break;
+        };
+        let last = start + TimeDelta::minutes(minutes - 15);
+        if group[per - 1].open_time != last {
+            i += 1;
+            continue;
+        }
+        out.push(Candle {
+            open_time: start,
+            open: group[0].open,
+            high: group.iter().map(|c| c.high).max().unwrap_or(group[0].high),
+            low: group.iter().map(|c| c.low).min().unwrap_or(group[0].low),
+            close: group[per - 1].close,
+            volume: group.iter().map(|c| c.volume).sum(),
+        });
+        i += per;
+    }
+    out
+}
+
 /// The mirror of `candles`: price → `c` / price (a rise becomes a fall of
 /// the same log size; high and low swap), volume and times unchanged. The
 /// mirrored series is continuous: its indicators can be computed as usual.
@@ -359,5 +396,40 @@ mod tests {
         let mut gapped = cs.clone();
         gapped.remove(700);
         assert_eq!(cut(&gapped, from, to, 7).len(), 29);
+    }
+
+    #[test]
+    fn aggregate_builds_complete_aligned_periods() {
+        use rust_decimal::Decimal;
+        let t0 = DateTime::<Utc>::UNIX_EPOCH + TimeDelta::minutes(45); // not aligned on 1 h
+        let c = |i: i64, x: i64| Candle {
+            open_time: t0 + TimeDelta::minutes(15 * i),
+            open: Decimal::from(x),
+            high: Decimal::from(x + 2),
+            low: Decimal::from(x - 1),
+            close: Decimal::from(x + 1),
+            volume: Decimal::ONE,
+        };
+        // 01:00 .. 02:00 complete; 02:00 .. 03:00 misses 02:30.
+        let mut v: Vec<Candle> = (0..10).map(|i| c(i, 10 + i)).collect();
+        v.remove(7);
+        let h = aggregate(&v, 60);
+        assert_eq!(h.len(), 1);
+        let k = &h[0];
+        assert_eq!(
+            k.open_time,
+            DateTime::<Utc>::UNIX_EPOCH + TimeDelta::hours(1)
+        );
+        assert_eq!(
+            (k.open, k.high, k.low, k.close),
+            (
+                Decimal::from(11),
+                Decimal::from(16),
+                Decimal::from(10),
+                Decimal::from(15)
+            )
+        );
+        assert_eq!(k.volume, Decimal::from(4));
+        assert_eq!(aggregate(&v, 15).len(), v.len());
     }
 }
