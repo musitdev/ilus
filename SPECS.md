@@ -973,7 +973,20 @@ A trend line from the average true range (implemented from this specification; n
 
 **Result** (SOL 2021 .. 2025-10, ATR 10 Wilder × 3, the usual defaults, fee 0.05 %): at 2x, liquidations by daily gaps; 15m and 1h lose everything (hundreds of reversals a year: fees and whipsaws). At 1x, 4h: +171 % real, +184 % mirror (buy and hold −99 % on the mirror); 1d: +59,244 % real (the 2021 bull), +165 % mirror. A trend-following edge on long horizons (trends of weeks), positive both ways, but irregular (2021 and 2024 losing at 4h).
 
+**In the agent's genome**: 5 genes appended (39): `supertrend.open_weight`, `supertrend.exit_weight`, `supertrend.timeframe` (15m / 1h / 4h / 1d), `supertrend.period` (5 – 50), `supertrend.multiplier` (1 – 6, step 0.25); Wilder ATR. `SupertrendOn` aggregates the 15m candles (complete periods) and updates the Supertrend once per completed candle; its signal comes on the 15m candle closing the period. The rule is wired only when one of its weights is not 0. Its history (up to 54 days at 1 d, ATR 50) is wanted (`history_wanted`, used by the evaluations) but not required: with less, it starts voting later. Genomes of 34 genes (before) still decode, with the Supertrend off; the neural decision (F17) ignores it (its inputs are unchanged).
+
+**Ablation** (example `supertrend_ablation`, crate `advisor`): 51 months of SOL 2021-01 .. 2025-09, real + mirrored, 3 folds; per fold two agents evolved on the other months with the same seed and budget (48 × 40), with the Supertrend genes and with their weights forced to 0; tested on the unseen months (102 month runs), at 2x, fee 0.05 %.
+
+| fitness | with Supertrend | without | Supertrend alone (4 h, 10 × 3) | with − without (95 %) |
+|---|---|---|---|---|
+| month score | −7.6 % (median −14.4 %, 32 % winning) | −15.2 % (−24.9 %, 28 %) | +5.8 % (−1.9 %, 47 %) | +7.6 [−4.5, +19.8] |
+| month log gain | −4.9 % (−12.9 %, 40 %) | +2.4 % (−7.8 %, 40 %) | +5.8 % | −7.4 [−17.9, +3.2] |
+
+No measurable improvement: the gap changes sign with the fitness and its interval contains 0. The evolution uses the Supertrend (weights up to 5, 4 h / 1 d chosen) but the evolved agents do worse than the fixed Supertrend alone (−13.4 [−25.3, −1.5] and −10.8 [−21.6, −0.0] points per month): the search over 39 genes on monthly scores overfits the training months. The Supertrend alone has a positive mean (a few large trend months) but a negative median.
+
 **Acceptance criteria**
+- [ ] The Supertrend of a longer timeframe on 15m candles equals the Supertrend of the aggregated candles, updated once per completed candle.
+- [ ] Genomes of 34 genes decode with the Supertrend off; an agent with only the Supertrend opens on its changes of trend, on the candle closing the period; with weights 0 it never trades.
 - [ ] True range and ATR (Wilder, simple) as specified; the bands tighten only while the trend holds; the trend flips on a break of the previous band.
 - [ ] The condition signals the changes of trend only; the voter opens the new side and exits the other.
 

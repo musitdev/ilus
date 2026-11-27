@@ -15,6 +15,7 @@ use std::fmt;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use rust_decimal_macros::dec;
+use trading::source::Timeframe;
 
 use crate::Weights;
 use crate::decision::DecisionParams;
@@ -46,7 +47,7 @@ const W: (Decimal, Decimal, Decimal) = (dec!(0), dec!(5), dec!(0.25));
 const T: (Decimal, Decimal, Decimal) = (dec!(0.25), dec!(10), dec!(0.25));
 
 /// The genes, in genome order.
-pub const GENES: [Gene; 34] = [
+pub const GENES: [Gene; 39] = [
     // Weights (open / exit) of the seven rules.
     gene("div15.open_weight", W.0, W.1, W.2),
     gene("div15.exit_weight", W.0, W.1, W.2),
@@ -89,7 +90,33 @@ pub const GENES: [Gene; 34] = [
     gene("news.min_relevance", dec!(0.3), dec!(0.95), dec!(0.05)),
     gene("news.window", dec!(1), dec!(32), dec!(1)),
     gene("news.threshold", dec!(0.1), dec!(3), dec!(0.1)),
+    // Supertrend (spec F23): weights, timeframe (0 15m, 1 1h, 2 4h, 3 1d),
+    // ATR period, multiplier.
+    gene("supertrend.open_weight", W.0, W.1, W.2),
+    gene("supertrend.exit_weight", W.0, W.1, W.2),
+    gene("supertrend.timeframe", dec!(0), dec!(3), dec!(1)),
+    gene("supertrend.period", dec!(5), dec!(50), dec!(1)),
+    gene("supertrend.multiplier", dec!(1), dec!(6), dec!(0.25)),
 ];
+
+/// Genes of the genomes written before the Supertrend: they still decode,
+/// with the Supertrend off (weights 0).
+pub const GENOME_LEN_V1: usize = 34;
+
+/// Timeframes of the `supertrend.timeframe` gene.
+pub const SUPERTREND_TIMEFRAMES: [Timeframe; 4] =
+    [Timeframe::M15, Timeframe::H1, Timeframe::H4, Timeframe::D1];
+
+/// Parameters of the Supertrend rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SupertrendGenes {
+    /// Timeframe of the candles (from the 15m ones).
+    pub timeframe: Timeframe,
+    /// ATR period.
+    pub period: usize,
+    /// ATR multiplier.
+    pub multiplier: Decimal,
+}
 
 /// Number of genes.
 pub const GENOME_LEN: usize = GENES.len();
@@ -150,6 +177,10 @@ pub struct AgentParams {
     pub news: Weights,
     /// News rule parameters.
     pub news_rule: NewsParams,
+    /// Supertrend weights.
+    pub supertrend: Weights,
+    /// Supertrend rule parameters.
+    pub supertrend_rule: SupertrendGenes,
 }
 
 /// Why a genome cannot be decoded.
@@ -211,13 +242,20 @@ fn count(d: Decimal) -> usize {
 }
 
 impl AgentParams {
-    /// Decode a genome of [`GENOME_LEN`] genes.
+    /// Decode a genome of [`GENOME_LEN`] genes (or [`GENOME_LEN_V1`]: the
+    /// Supertrend off).
     pub fn decode(genome: &[f64]) -> Result<Self, GenomeError> {
-        if genome.len() != GENOME_LEN {
+        if genome.len() != GENOME_LEN && genome.len() != GENOME_LEN_V1 {
             return Err(GenomeError::Length { got: genome.len() });
         }
+        let padded: Vec<f64> = genome
+            .iter()
+            .copied()
+            .chain(std::iter::repeat(0.0))
+            .take(GENOME_LEN)
+            .collect();
         let mut v = [Decimal::ZERO; GENOME_LEN];
-        for (i, (gene, &g)) in GENES.iter().zip(genome).enumerate() {
+        for (i, (gene, &g)) in GENES.iter().zip(&padded).enumerate() {
             v[i] = gene.decode(g)?;
         }
         let w = |i: usize| Weights {
@@ -258,6 +296,12 @@ impl AgentParams {
                 min_relevance: v[31],
                 window: count(v[32]),
                 threshold: v[33],
+            },
+            supertrend: w(34),
+            supertrend_rule: SupertrendGenes {
+                timeframe: SUPERTREND_TIMEFRAMES[count(v[36]).min(3)],
+                period: count(v[37]),
+                multiplier: v[38],
             },
         })
     }
@@ -309,6 +353,14 @@ impl AgentParams {
             self.news_rule.min_relevance,
             d(self.news_rule.window),
             self.news_rule.threshold,
+            self.supertrend.open,
+            self.supertrend.exit,
+            d(SUPERTREND_TIMEFRAMES
+                .iter()
+                .position(|t| *t == self.supertrend_rule.timeframe)
+                .unwrap_or(0)),
+            d(self.supertrend_rule.period),
+            self.supertrend_rule.multiplier,
         ])
         .collect();
         GENES.iter().zip(values).map(|(g, v)| g.encode(v)).collect()
@@ -329,7 +381,8 @@ impl fmt::Display for AgentParams {
             "weights open/exit: div15 {}, ema {}, trend {}, patterns {}, spike {}, obv cross {}, obv div {}; \
              thresholds open {} exit {}; div15 {}; EMA {}/{}; trend EMA {}; stop {}%; \
              spike {} x {}; OBV EMA {}, OBV lookahead {}; \
-             news {} (relevance >= {}, {} candles, threshold {})",
+             news {} (relevance >= {}, {} candles, threshold {}); \
+             supertrend {} ({} ATR {} x {})",
             w(&self.div15),
             w(&self.ema),
             w(&self.trend),
@@ -351,7 +404,11 @@ impl fmt::Display for AgentParams {
             w(&self.news),
             self.news_rule.min_relevance.normalize(),
             self.news_rule.window,
-            self.news_rule.threshold.normalize()
+            self.news_rule.threshold.normalize(),
+            w(&self.supertrend),
+            self.supertrend_rule.timeframe,
+            self.supertrend_rule.period,
+            self.supertrend_rule.multiplier.normalize()
         )
     }
 }
@@ -385,6 +442,27 @@ mod tests {
             (50, 200, 300)
         );
         assert_eq!(max.stop_pct, dec!(10));
+        assert_eq!(max.supertrend.open, dec!(5));
+        assert_eq!(
+            max.supertrend_rule,
+            SupertrendGenes {
+                timeframe: Timeframe::D1,
+                period: 50,
+                multiplier: dec!(6)
+            }
+        );
+        assert_eq!(min.supertrend_rule.timeframe, Timeframe::M15);
+    }
+
+    #[test]
+    fn old_genomes_decode_with_the_supertrend_off() {
+        let old = vec![0.7; GENOME_LEN_V1];
+        let p = AgentParams::decode(&old).unwrap();
+        assert_eq!(p.supertrend.open, dec!(0));
+        assert_eq!(p.supertrend.exit, dec!(0));
+        let mut new = old.clone();
+        new.extend([0.0; GENOME_LEN - GENOME_LEN_V1]);
+        assert_eq!(AgentParams::decode(&new).unwrap(), p);
     }
 
     #[test]

@@ -28,7 +28,10 @@ use crate::condition::Signal;
 use crate::error::{ModifierError, ParameterError};
 use crate::modifier::NoModifier;
 use crate::source::Item;
+use crate::source::Timeframe;
 use crate::transformer::Transformer;
+use crate::transformer::aggregate::Aggregate;
+use chrono::{DateTime, Utc};
 
 /// How the ATR averages the true ranges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +199,79 @@ impl Transformer for Supertrend {
     }
 }
 
+/// The Supertrend of a longer timeframe, fed with shorter candles (e.g. the
+/// 4 h Supertrend on 15m candles): the candles are aggregated (complete
+/// periods only) and the Supertrend is updated once per completed candle;
+/// the value is the one of the last completed candle.
+#[derive(Debug, Clone)]
+pub struct SupertrendOn {
+    aggregate: Option<Aggregate>,
+    supertrend: Supertrend,
+    ratio: usize,
+    last: Option<DateTime<Utc>>,
+    value: Option<SupertrendValue>,
+}
+
+impl SupertrendOn {
+    /// The Supertrend of `to` candles from `from` candles (`to` = `from`:
+    /// the Supertrend itself).
+    pub fn new(
+        from: Timeframe,
+        to: Timeframe,
+        supertrend: Supertrend,
+    ) -> Result<Self, ParameterError> {
+        let aggregate = if to == from {
+            None
+        } else {
+            Some(Aggregate::new(from, to)?)
+        };
+        let ratio = (to.duration().num_seconds() / from.duration().num_seconds().max(1)).max(1);
+        Ok(Self {
+            aggregate,
+            supertrend,
+            ratio: usize::try_from(ratio).unwrap_or(1),
+            last: None,
+            value: None,
+        })
+    }
+}
+
+impl Transformer for SupertrendOn {
+    type Input = Candle;
+    type Value = SupertrendValue;
+    type Modifier = NoModifier;
+
+    fn name(&self) -> String {
+        format!("{} x{}", self.supertrend.name(), self.ratio)
+    }
+
+    fn warm_up(&self) -> usize {
+        (self.supertrend.warm_up() + 1) * self.ratio
+    }
+
+    fn on_data(&mut self, item: Item<'_, Candle>) -> Option<SupertrendValue> {
+        let Some(agg) = self.aggregate.as_mut() else {
+            return self.supertrend.on_data(item);
+        };
+        let done = agg.on_data(Item {
+            data: item.data,
+            mode: item.mode,
+        })?;
+        if self.last != Some(done.open_time) {
+            self.last = Some(done.open_time);
+            self.value = self.supertrend.on_data(Item {
+                data: &done,
+                mode: item.mode,
+            });
+        }
+        self.value
+    }
+
+    fn on_modifier(&mut self, m: NoModifier) -> Result<(), ModifierError> {
+        match m {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,5 +358,45 @@ mod tests {
         assert!(v(5).upper <= v(4).upper);
         assert!(Supertrend::new(10, dec!(0), AtrKind::Wilder).is_err());
         assert_eq!(st.warm_up(), 3);
+    }
+
+    #[test]
+    fn supertrend_on_a_longer_timeframe_updates_once_per_candle() {
+        // 15m candles, the 1h Supertrend: the same values as the Supertrend
+        // fed with the 1h candles, repeated over the hour.
+        let cs: Vec<Candle> = (0..80)
+            .map(|i| {
+                let m = Decimal::from(100 + (i / 4) % 7 * 3 - i % 4);
+                candle(i, m, m + dec!(2), m - dec!(2), m + dec!(1))
+            })
+            .collect();
+        let mut on = SupertrendOn::new(
+            Timeframe::M15,
+            Timeframe::H1,
+            Supertrend::new(3, dec!(1), AtrKind::Wilder).unwrap(),
+        )
+        .unwrap();
+        let fast = feed(&mut on, &cs);
+        let hours: Vec<Candle> = cs
+            .chunks(4)
+            .map(|g| Candle {
+                open_time: g[0].open_time,
+                open: g[0].open,
+                high: g.iter().map(|c| c.high).max().unwrap(),
+                low: g.iter().map(|c| c.low).min().unwrap(),
+                close: g[3].close,
+                volume: g.iter().map(|c| c.volume).sum(),
+            })
+            .collect();
+        let mut st = Supertrend::new(3, dec!(1), AtrKind::Wilder).unwrap();
+        let slow = feed(&mut st, &hours);
+        for (h, v) in slow.iter().enumerate() {
+            // Known from the 15m candle closing the hour until the next one.
+            for idx in (h * 4 + 3..h * 4 + 7).filter(|&i| i < cs.len()) {
+                assert_eq!(fast[idx], *v, "hour {h}");
+            }
+        }
+        assert!(fast[..3].iter().all(Option::is_none));
+        assert_eq!(on.warm_up(), 20);
     }
 }
