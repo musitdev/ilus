@@ -55,6 +55,8 @@ pub enum TriggerEventType {
     MacdCross,
     /// Volume spike (volume > factor × its mean).
     VolumeSpike,
+    /// Supertrend change of trend.
+    SupertrendFlip,
     /// Any other kind of detection, identified by name.
     Other(&'static str),
 }

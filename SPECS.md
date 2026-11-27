@@ -956,6 +956,27 @@ A test with no drift and no selection. The candles of one asset and their **mirr
 
 **Simulation speed**: `simulate` copies only the history the indicators need before the period (4 × the minimum warm-up + 2,000 candles), not the whole series (an evolution over 84 months: 6 min instead of more than 1 h 40).
 
+### F23 — Supertrend
+
+A trend line from the average true range (implemented from this specification; no external code is copied). On each candle, with `src = (high + low) / 2`:
+1. true range = max(high − low, |high − previous close|, |low − previous close|) (high − low on the first candle);
+2. ATR over N candles: Wilder's average (seeded with the mean of the first N true ranges, then `(previous × (N − 1) + tr) / N`) or a simple moving average;
+3. basic bands: lower = src − m × ATR, upper = src + m × ATR;
+4. final bands, tightening only while the trend holds: lower = max(basic lower, previous lower) when the previous close was above the previous lower band, else the basic lower; upper = min(basic upper, previous upper) when the previous close was below the previous upper band, else the basic upper;
+5. trend: starts up; turns up when the close breaks above the previous upper band, down when it breaks below the previous lower band;
+6. the line: the lower band in an uptrend, the upper band in a downtrend.
+
+- **`Supertrend` transformer** (`trading::transformer::supertrend`, with `Atr`): value = trend, line, bands, ATR (`None` while the ATR warms up). Prices `Decimal`.
+- **`SupertrendFlip` condition**: a buy when the trend turns up, a sell when it turns down (not on the first value).
+- **`SupertrendVoter`** (agent): open in the new trend's direction, exit the opposite side.
+- **Example `supertrend`**: through the graph (candles → Supertrend → condition → account), always in the market (a signal reverses the position), leverage, fees, optional stop-loss; per year and over the whole period, against buy and hold, on the real candles and their mirror; timeframes 15m / 1h / 4h / 1d (15m candles aggregated).
+
+**Result** (SOL 2021 .. 2025-10, ATR 10 Wilder × 3, the usual defaults, fee 0.05 %): at 2x, liquidations by daily gaps; 15m and 1h lose everything (hundreds of reversals a year: fees and whipsaws). At 1x, 4h: +171 % real, +184 % mirror (buy and hold −99 % on the mirror); 1d: +59,244 % real (the 2021 bull), +165 % mirror. A trend-following edge on long horizons (trends of weeks), positive both ways, but irregular (2021 and 2024 losing at 4h).
+
+**Acceptance criteria**
+- [ ] True range and ATR (Wilder, simple) as specified; the bands tighten only while the trend holds; the trend flips on a break of the previous band.
+- [ ] The condition signals the changes of trend only; the voter opens the new side and exits the other.
+
 ## 8. Interfaces
 - **Configuration**: none. Rules are defined in Rust code (`main.rs` or a `rules` module). Changing rules requires a rebuild.
 - **CLI**: to be defined (at least: start the bot).
