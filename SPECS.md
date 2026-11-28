@@ -1002,7 +1002,7 @@ Mean log gain per segment on the unseen segments, real + mirrored, with its 95 %
 | 4h | −3.7 [−10.4, +3.1] | +1.9 [−4.6, +8.3] | −21.1 [−42.3, +0.1] | +8.1 [−8.1, +24.4] |
 | 1d | −5.8 [−12.7, +1.2] | +4.2 [−0.2, +8.7] | −19.7 [−33.3, −6.0] | +12.0 [−1.1, +25.1] |
 
-Our rules do not trade better on long timeframes: at 4 h and 1 d the evolved agents are not better than at 15m, and worse on 3-month segments (1 d significantly negative). The Supertrend alone keeps its positive sign at 4 h and 1 d (both ways, real and mirrored) without reaching significance. The 15m agent on 3-month segments (+16.3) is the only near-significant positive result: 15 segments only, to be confirmed (other seeds, other assets) before any conclusion.
+Our rules do not trade better on long timeframes: at 4 h and 1 d the evolved agents are not better than at 15m, and worse on 3-month segments (1 d significantly negative). The Supertrend alone keeps its positive sign at 4 h and 1 d (both ways, real and mirrored) without reaching significance. The 15m agent on 3-month segments (+16.3) was the only near-significant positive result; **not confirmed**: the same test (15m, 3-month segments) with seeds 2, 3, 4 on SOL gives −33.0 [−56.6, −9.3], −19.4 [−37.1, −1.7], −0.3 [−16.5, +16.0], and with seed 1 on BTC −18.4 [−36.4, −0.4], ETH −20.4 [−43.4, +2.5], AVAX −24.0 [−52.3, +4.3], NEAR −15.6 [−35.9, +4.8], XLM −50.7 [−73.5, −27.9] (full histories 2020-08 .. 2025-10 fetched with `fetch_candles`): 8 runs out of 8 negative, 5 significantly. The +16.3 was the luck of one seed.
 
 **Acceptance criteria**
 - [ ] `aggregate` builds the complete, clock-aligned periods only (open of the first candle, extremes, close of the last, summed volume).
