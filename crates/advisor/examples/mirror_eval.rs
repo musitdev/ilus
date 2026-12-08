@@ -297,7 +297,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ..base.clone()
             };
             let adv = Advisor::train(&series[0].candles, &tr, &ca, p)?;
-            for h in 0..base.horizons.len() {
+            let n_h = base.horizons.len();
+            for (h, picks) in methods[ci].1.iter_mut().enumerate().take(n_h) {
                 for r in &rows[first_row..] {
                     let pick = tests[r.series].get(&r.sample.time).map(|s| {
                         if adv.probabilities(s, Side::Long)[h]
@@ -308,7 +309,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             Side::Short
                         }
                     });
-                    methods[ci].1[h].push(pick);
+                    picks.push(pick);
                 }
             }
         }
