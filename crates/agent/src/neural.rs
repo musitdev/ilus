@@ -19,6 +19,9 @@
 //! `ln(1 + candles in the trade)`.
 
 use std::marker::PhantomData;
+use std::sync::{Arc, Mutex};
+
+use chrono::{DateTime, Utc};
 
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
@@ -136,8 +139,16 @@ pub struct NeuralDecision<I = Candle> {
     position: Option<Side>,
     entry: f64,
     entry_at: usize,
+    /// When set, the inputs of every candle are recorded (time, inputs).
+    recorder: Option<Recorded>,
     input: PhantomData<fn(I)>,
 }
+
+/// The inputs of the neural decision at each candle: (open time, inputs).
+pub type RuleStates = Vec<(DateTime<Utc>, Vec<f64>)>;
+
+/// The rule states recorded by [`NeuralDecision::recording`].
+pub type Recorded = Arc<Mutex<RuleStates>>;
 
 impl<I> NeuralDecision<I> {
     /// The decision taken by `net`.
@@ -149,8 +160,20 @@ impl<I> NeuralDecision<I> {
             position: None,
             entry: 0.0,
             entry_at: 0,
+            recorder: None,
             input: PhantomData,
         }
+    }
+
+    /// A decision that never trades (all its weights at 0: it holds) and
+    /// records, at each candle, its inputs: the state of the rules' ballots
+    /// (as of the previous candle) and a flat position (spec F19).
+    pub fn recording(hidden: usize, out: Recorded) -> Result<Self, ParameterError> {
+        let net = Mlp::from_genome(hidden, &vec![0.5; Mlp::genome_len(hidden)])?;
+        Ok(Self {
+            recorder: Some(out),
+            ..Self::new(net)
+        })
     }
 
     /// The inputs of the network at the current candle (close `close`).
@@ -192,7 +215,13 @@ impl Condition for NeuralDecision<Candle> {
     fn on_data(&mut self, item: Item<'_, Candle>) -> Option<Detection<DecisionEvent>> {
         self.candle += 1;
         let close = item.data.close.to_f64().unwrap_or(0.0);
-        let out = self.net.forward(&self.inputs(close));
+        let x = self.inputs(close);
+        if let Some(r) = &self.recorder
+            && let Ok(mut v) = r.lock()
+        {
+            v.push((item.data.open_time, x.clone()));
+        }
+        let out = self.net.forward(&x);
         // The largest output; on a tie the first one (hold first).
         let best = (1..OUTPUTS).fold(0, |b, k| if out[k] > out[b] { k } else { b });
         let kind = match (best, self.position) {

@@ -22,6 +22,7 @@ The **engine** (crate `trading`) is not a trading-strategy engine: it does not m
 | `trading` | the engine: graph, executor, sources, transformers, conditions, actions, modifiers, chart (feature `chart`) |
 | `agent` | the multi-rule agent: voters, `SendVotes`, `Decision` (F9) |
 | `select` | the evolutionary search of agent genomes (F11) |
+| `advisor` | the trade advisor: direction probability, expected moves, target / stop odds of a trade proposed by the user (F18) |
 
 ## 2. Goals
 - Fetch market data through pluggable **sources**. A default source is provided: a free, public crypto price/volume feed with 1-minute precision.
@@ -884,6 +885,76 @@ A small network replaces the weighted sum of the decision condition (F9): the ru
 - [ ] The genome maps to the weights as specified; a wrong length or NaN is an error.
 - [ ] The decision acts on the ballots of the previous candle and ignores the actions that do not fit the position.
 - [ ] In a simulation, a network following one rule opens one candle after the weighted decision with that rule alone; a network with zero weights never trades.
+
+### F18 — Trade advisor
+
+The user decides to trade; the advisor (crate `advisor`) answers for a proposed trade (side now, optional target and stop) on short horizons (1 h, 4 h, 24 h by default):
+
+- **Direction**: P(return at the horizon, in the trade's direction, > the fees of an open and a close), from a logistic regression per horizon and side (standardised inputs, L2, Adam) on the features of F15 without the position and news inputs (past only), calibrated by Platt scaling on a later period.
+- **What to expect**: the favourable and adverse excursions (highest high / lowest low within the horizon relative to the entry close) at quantiles (50 / 75 / 90 %), learnt in units of the current volatility (mean absolute 15m log return over the previous day) and scaled by it.
+- **Target / stop**: P(target reached before the stop, or reached when no stop is given) within the horizon, on the training paths scaled by volatility (the usual chance); on a candle reaching both, the stop counts first.
+- **Target / stop now**: a logistic regression per horizon and side of "target reached before the stop" on the standardised inputs and the target / stop in units of volatility (logs and their difference), trained on the training paths with random (target, stop) pairs (log-uniform, 0.5 – 16 volatility units, `hit_pairs` per candle), calibrated by Platt scaling; it answers for the current inputs.
+- Horizons spanning a gap in the candles have no outcome.
+- **Example `advisor_eval`**: train, calibrate, then measure on an unseen test period: Brier score and skill against the training base rate, log loss, AUC, calibration bins, mean return of the trades proposed above 55 / 60 %, share of the test candles reaching each excursion quantile, calibration of P(target before stop).
+
+**Command `advise`** (example, live) — **final form, around what is reliable**: the direction is not predictable from these data (F19 – F22) and is the user's decision; the command gives what was validated on unseen periods:
+- `moves`: the expected moves up and down within 1 h / 4 h / 24 h at 50 / 75 / 90 % chances, in % and in price (`Advisor::moves`);
+- `TARGET% STOP%`: for a long and a short, P(target first), P(stop first), P(neither within the horizon) (`Advisor::odds`, training paths scaled by the current volatility), the **expected value** per trade net of fees (target, stop, or the mean return at the horizon when neither; also × leverage) and the **breakeven** win rate ((stop + fees) / (target + stop));
+- `suggest [1|4|24]`: a stop beyond the 75 % adverse move and targets at the 50 / 75 / 90 % move levels, with their odds and expected value;
+- `reliability` (also at start): on the last `--calibration-days` (120, not used for training), the share of candles reaching each announced move level and the calibration of the odds (predicted → observed per bin, mean error).
+The candles come from a cache updated with the closed ones (Binance) and are refreshed before each answer. Measured at the end of 2026 on SOL: move levels reached 48 – 51 / 25 – 29 / 10 – 12 % (announced 50 / 25 / 10 %), odds error 1.2 points; the expected value of any target / stop is about −0.1 % (the fees): without an edge on the direction, the target / stop shapes the risk only.
+
+**Result** (SOL 15m; train 2022-01 .. 2024-08, calibration 2024-09 .. 12, test 2025-01 .. 04): the direction has no skill (AUC 0.51 – 0.53, Brier skill −0.1 to −1 % against the base rate of 44 – 52 %); the excursions are calibrated (the 50 / 75 / 90 % quantiles reached by 49 – 50 / 24 – 25 / 9 – 13 % of the test candles); P(+1.5 % before −1 % at 4 h) predicted 31 – 32 % observed 29 – 31 %. The target / stop model "now" is calibrated (e.g. 45 % → 45 – 47 %, 75 % → 73 – 78 %) but not better than the usual chance (Brier skill −0.6 to −2.6 %); choosing the side with the higher chance for the same target / stop reached the target 29.2 / 39.9 / 46.3 % of the time at 1 / 4 / 24 h against 26.6 / 39.4 / 44.7 % for the other side (about 1,440 proposals each): within the noise.
+
+**Acceptance criteria**
+- [ ] Outcomes: return, highest high and lowest low within the horizon; none across a gap.
+- [ ] The regression learns a predictable pattern; the excursion quantiles increase; a farther target is reached less often.
+
+### F19 — Rule states as advisor inputs
+
+Does the state of an agent's rules help predict the direction? The rules of an agent (e.g. the common weighted agent of a `neuro` run) run over the whole history with a decision that never trades (`NeuralDecision::recording`); `simulate::rule_states` returns, per candle, the inputs of the neural decision (per rule: open ballot, its age, exit ballot, its age, as of the previous candle). These states, plus the agent's weighted scores (sum of the open weights × open ballots, sums of the exit weights of the exit-long / exit-short ballots), are appended to (or replace) the advisor's inputs (`samples_with`). **The agent's weights give the importance of each rule**: `AdvisorParams::scales` multiplies each input after standardisation (rule inputs by the rule's open or exit weight over the mean weight), so a heavier rule costs less in the L2 penalty. `hit_pairs = 0` skips the target / stop model.
+
+**In `advise`** (`--rules network.txt`): a second model, **rules** (the state of the agent's rules, weighted by its weights, `advisor::rules::rule_inputs`), is trained next to the **data** model (market inputs); `TARGET% STOP%` shows both side by side per horizon, and the reliability of each on the calibration days.
+
+**Example `rules_eval`**: market only, rules only (weighted and unweighted), market + rules, on an unseen test period: AUC and Brier skill per horizon and side, and the side choice (mean net return of the side with the higher probability against the other side).
+
+**Result** (SOL; train 2022-01 .. 2024-08, test 2025-01 .. 04): at 1 h and 4 h the rules add nothing (AUC 0.50 – 0.52); at 24 h the rules give the best AUC (0.53 – 0.54) and the side they favour returned +0.34 % per candle against −0.54 % for the other side, but the skill stays negative, the 24 h windows overlap (about 120 independent days) and the period was falling: a hint to check on another period. Weighting by the agent's weights changes nothing (the regression re-learns the importance).
+
+**Validation over 3 unseen periods** (`rules_eval` with several training periods, a block bootstrap of the days for the side-choice gap: 95 % interval and p = share of the draws ≤ 0, and baselines without a model: always long, 24 h momentum, price vs EMA 50, the agent's raw vote). 24 h gap (points of % per 24 h) on 2025-01 .. 04 (falling) / 2025-05 .. 10 (rising) / 2023 (strong rise, trained on 2022 + 2024-01 .. 08): always long −0.10 / +0.39 / +1.60; agent's vote −0.19 / +0.55 / +0.80; rules + model +0.84 (p 0.09) / +0.24 / +1.20; market + model −0.27 / −0.62 / +1.56. No method beats the trivial baselines in a stable way: the direction is not shown as reliable information; the excursions and target / stop probabilities stay the reliable outputs of the advisor.
+
+### F20 — Neutral data sets from real weeks
+
+The trend of a test period decides who wins (in 2023, "always long" beat every model). A neutral set removes it: the history of **one asset** (assets are not mixed) is cut into complete real weeks (Monday 00:00 UTC, no missing candle, each keeping its real history before it for the indicators; nothing is spliced), each classified by its return: **rising** (≥ +threshold, default 5 %), **falling** (≤ −threshold) or **flat**. Per class, at random (seeded), `test` weeks go to the test set and `calibration` weeks to the calibration set — the same numbers in every class — and the others to training (`advisor::segments`: `cut`, `split`, `to_csv`).
+
+**Example `neutral_set`**: builds the set and writes `start,end,return_pct,regime,split`. SOL 2020-09 .. 2025-10: 260 weeks (103 rising, mean +18.1 %; 90 falling, mean −12.9 %; 67 flat); test 15 / 15 / 15 (mean +0.38 %), calibration 10 / 10 / 10, training 185.
+
+**Example `neutral_eval`**: trains on the training weeks, calibrates on the calibration weeks, measures on the test weeks (outcomes not crossing the end of their week) the side-choice gap of the data model, the rules model, market + rules and the baselines (always long, 24 h momentum, price vs EMA 50, the agent's vote), overall and per class, with a block bootstrap of the days.
+
+**Result** (SOL, 45 test weeks): no model gains at any horizon (overall gaps within the noise: 24 h data −0.15, rules −0.33, market + rules −0.19 points); always long ≈ 0 overall (+0.15), as intended. **Caveat**: classifying a week by its own return conditions on its future — in a week classified rising by +10 %, a rise already made leaves less to come — so strategies following the trend within the week are penalised (24 h momentum −0.93, agent's vote −0.77, both "significant" for this reason). A neutral set without selection is needed: all the weeks measured against always long, or each real week also used mirrored (price → 1 / price: drift exactly 0).
+
+**Acceptance criteria**
+- [ ] Weeks with a missing candle are dropped; the returns and classes follow the definitions.
+- [ ] Test and calibration hold the same number of weeks per class; the split is deterministic for a seed.
+
+### F21 — Real + mirrored months, cross-validated
+
+A test with no drift and no selection. The candles of one asset and their **mirror** (price → C / price: every rise a fall of the same log size, high and low swapped, volume and times unchanged; a continuous series whose indicators are computed as usual) are cut into complete calendar months (`segments::cut_months`, `segments::mirror`). Each month is used twice, real and mirrored, so the training sees as much fall as rise and the test has no drift. The gap is measured in **log returns** (chosen side − other side): on real + mirror, always long is exactly 0. Outcomes stay within their month.
+
+**Example `mirror_eval`**: one random split of the months (`--test`, `--calibration`; `segments::split_random`, seeds mixed by splitmix64), or **`--folds K`**: cross-validation, every month tested once by models trained on the other folds. Results overall (95 % interval, p, block bootstrap of the days), real and mirrored separately, and per class of the month (rising ≥ +10 %, falling ≤ −10 %, flat); methods: data model, rules model, market + rules, always long, 24 h momentum, price vs EMA 50, the agent's raw vote.
+
+**Result** (SOL, 54 months 2020-09 .. 2025-10, 5 folds): no directional edge large enough to trade. Data and rules models ≈ 0 at every horizon; the agent's raw vote +0.018 (1 h, p 0.005) and +0.046 (4 h, p 0.037), market + rules +0.231 (24 h, p 0.035) points of gap, i.e. +0.009 / +0.023 / +0.115 % per trade — below or about the fees (0.1 % per round trip), and none significant after correcting for the 21 combinations tested. Single random splits of 12 months gave contradictory results from one draw to the next: the cross-validation is the reference.
+
+**Acceptance criteria**
+- [ ] Calendar months with a missing candle are dropped; the mirror's log returns are the opposite of the real ones.
+- [ ] Nearby seeds give different splits; in cross-validation every month is tested once.
+
+### F22 — Bull / bear test of agents and advisors trained on real + mirrored months
+
+**Example `bull_bear`**: the months of one asset, real and mirrored, minus the test periods and their neighbouring months; (1) the agent's rule parameters and weights evolved on them (fitness = mean month score); (2) the advisor's data model and rules model (the new agent's rules) trained and calibrated on them; (3) on each real test period, one simulation: buy and hold (× leverage, at most −100 %), random traders, the old agent (`--old`), the new agent, and the advisors as a strategy (every day at 00:00 UTC the side favoured at 24 h, closed after 24 h).
+
+**Result** (SOL; 42 training months × 2; bull 2023-10 .. 12, SOL +376 %; bear 2022-04 .. 06, SOL −72.5 %; 2x, fees 0.05 %): the new agent −51.8 % / −78.1 % (training mean score 14.6), the random traders' mean −22.6 % / −39.3 %, the old agent −87.1 % / +1,892 % (a short-biased trend follower: a bet on the direction of the market), the data advisor −77.8 % / −43.4 % (right side 55 / 56 % of the days, but the wrong days cost more), the rules advisor −79.1 % / −69.1 %. No agent or advisor beats the random traders on both periods: training on mirrored data removes the trend bias but does not create a signal.
+
+**Simulation speed**: `simulate` copies only the history the indicators need before the period (4 × the minimum warm-up + 2,000 candles), not the whole series (an evolution over 84 months: 6 min instead of more than 1 h 40).
 
 ## 8. Interfaces
 - **Configuration**: none. Rules are defined in Rust code (`main.rs` or a `rules` module). Changing rules requires a rebuild.

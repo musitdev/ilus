@@ -375,6 +375,29 @@ buy and hold and random traders:
 cargo run --release -p select --example neuro -- --news tools/news/data/scores-2024.csv --out runs/neuro
 ```
 
+**`advise`** (crate `advisor`): the trade advisor on live SOL candles, around
+what is reliable. The direction is your decision (it is not predictable from
+these data); the advisor gives the expected moves and the odds of your target
+and stop, checked on the last 120 days at start:
+
+```sh
+cargo run --release -p advisor --example advise
+> moves        # expected moves up / down within 1 h, 4 h, 24 h (50 / 75 / 90 % chances, % and price)
+> 2 1          # target 2 % / stop 1 %: target first, stop first, neither; expected value; breakeven
+> suggest 4    # a stop beyond the usual noise and targets with their odds, within 4 h
+> reliability  # are the levels reached as often as announced? are the odds right?
+> quit
+cargo run --release -p advisor --example advise -- 2 1   # one answer
+```
+
+**`advisor_eval`** (crate `advisor`): the trade advisor validated on an
+unseen period: direction probability (calibration, AUC, Brier skill),
+expected favourable / adverse moves (quantile coverage), target before stop:
+
+```sh
+cargo run --release -p advisor --example advisor_eval -- --candles data/candles/SOLUSDT-15m-2022-2025.csv
+```
+
 **`compare_months`** (crate `select`): per month, the best of N random
 traders vs the best agent evolved with the 15m divergence only and with all
 the rules (same score, same number of tries):
@@ -503,6 +526,18 @@ crates/agent/              the multi-rule agent
                         against an independent computation
   tests/simulate.rs     simulations on the same candles: accounting, determinism, errors
   tests/data/           test data (Binance SOL/USDT 15m candles, CSV)
+crates/advisor/            trade advisor (direction probability, expected moves, target / stop odds)
+  src/lib.rs            samples (inputs + outcomes), Advisor (train, advise)
+  src/logistic.rs       logistic regression, standardisation, Platt calibration
+  src/rules.rs          the state of an agent's rules as inputs, weighted by its weights
+  src/segments.rs       neutral sets: real weeks classified rising / falling / flat, balanced test
+  examples/advisor_eval.rs    validation on an unseen test period
+  examples/advise.rs    interactive advisor on live Binance candles
+  examples/rules_eval.rs      do the agent's rule states help predict the direction?
+  examples/neutral_set.rs     build a neutral set of real weeks for one asset
+  examples/neutral_eval.rs    every method on the neutral set (overall and per class)
+  examples/mirror_eval.rs     real + mirrored months, cross-validated: the fairest direction test
+  examples/bull_bear.rs       agent + advisor trained on real + mirror, tested on a real bull and bear
 tools/news/                Python: past news (GDELT, CoinDesk, Hugging Face) scored by Laya
 tools/dataset/             build_2024.sh: training data of several assets (2024)
 tools/train/               Python: the network (LightGBM baseline, TCN), evaluation and backtest

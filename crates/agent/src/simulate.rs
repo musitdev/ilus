@@ -51,6 +51,10 @@ use trading::transformer::trend::Trend;
 use trading::transformer::volume::{Obv, ObvEma, VolumeMean};
 use trading::trigger::TriggerEvent;
 
+/// Candles of history kept before the simulated period beyond 4 × the
+/// minimum warm-up (the EMAs converge).
+const WARM_MARGIN: usize = 2000;
+
 /// RSI period of the divergences (fixed).
 const RSI_PERIOD: usize = 14;
 /// Pivot candles before / after (fixed).
@@ -202,6 +206,28 @@ pub fn simulate_neural(
     run_agent(params, candles, news, cfg, NeuralDecision::new(net.clone()))
 }
 
+/// The state of the rules of `params` at each candle of `[cfg.from, cfg.to)`
+/// (spec F19): the inputs of the neural decision (per rule: open ballot,
+/// its age, exit ballot, its age, as of the previous candle; then a flat
+/// position), from a decision that never trades.
+pub fn rule_states(
+    params: &AgentParams,
+    candles: &[Candle],
+    news: &[NewsScore],
+    cfg: &SimConfig,
+) -> Result<crate::neural::RuleStates, SimError> {
+    let out: crate::neural::Recorded = Arc::default();
+    let decision = NeuralDecision::recording(1, out.clone()).map_err(invalid)?;
+    run_agent(params, candles, news, cfg, decision)?;
+    let v = out
+        .lock()
+        .map_err(|_| SimError::Executor("recorder lock poisoned".into()))?
+        .clone();
+    Ok(v.into_iter()
+        .filter(|(t, _)| *t >= cfg.from && *t < cfg.to)
+        .collect())
+}
+
 /// Simulate the rules of `params` with the decision condition `decision`.
 fn run_agent<D>(
     params: &AgentParams,
@@ -222,22 +248,18 @@ where
         ..cfg.account
     })
     .map_err(invalid)?;
-    let before = candles
-        .iter()
-        .take_while(|c| c.open_time < cfg.from)
-        .count();
+    let start = candles.partition_point(|c| c.open_time < cfg.from);
+    let end = candles.partition_point(|c| c.open_time < cfg.to);
     let needed = history_needed(params);
-    if before < needed {
-        return Err(SimError::History {
-            needed,
-            got: before,
-        });
+    if start < needed {
+        return Err(SimError::History { needed, got: start });
     }
-    let items: Vec<Candle> = candles
-        .iter()
-        .filter(|c| c.open_time < cfg.to)
-        .cloned()
-        .collect();
+    // Only the history the indicators need (with a margin for them to
+    // converge), not the whole series: a simulation of one month does not
+    // copy years of candles.
+    let warm = (needed * 4 + WARM_MARGIN).min(start);
+    let before = warm;
+    let items: Vec<Candle> = candles[start - warm..end].to_vec();
     // The news of the simulated candles (bootstrap included).
     let first = items.first().map(|c| c.open_time);
 
