@@ -687,7 +687,7 @@ A trading agent combines several **rules**. Each rule is an ordinary chain of th
 
 Crate `agent`. The evolutionary algorithm calls `simulate(genome, candles, config)` to get the **fitness** of a genome: the **gain in %** of a simulated futures account traded by the agent of that genome.
 
-**Genome**: a vector of `GENOME_LEN` (29) genes in [0, 1]. Each gene maps to a fixed range with a step: `value = min + round(g × steps) × step` (exact `Decimal` values; only the gene is a float). Genes outside [0, 1] are clamped; NaN is an error. `AgentParams::decode` / `encode` convert between a genome and typed parameters (printable).
+**Genome**: a vector of `GENOME_LEN` (34) genes in [0, 1]. Each gene maps to a fixed range with a step: `value = min + round(g × steps) × step` (exact `Decimal` values; only the gene is a float). Genes outside [0, 1] are clamped; NaN is an error. `AgentParams::decode` / `encode` convert between a genome and typed parameters (printable).
 
 | Genes | Range (step) |
 |---|---|
@@ -698,6 +698,7 @@ Crate `agent`. The evolutionary algorithm calls `simulate(genome, candles, confi
 | stop-loss % of the entry price (replaces the one of the settings) | 1 – 10 (0.5) |
 | volume spike: mean period N, factor k | 5 – 100 (1), 1.5 – 5 (0.25) |
 | OBV cross: EMA period; OBV divergence: lookahead | 5 – 100 (1), 1 – 6 (1) |
+| news: open / exit weights, minimum relevance, window (candles), threshold (F14) | 0 – 5 (0.25), 0.3 – 0.95 (0.05), 1 – 32 (1), 0.1 – 3 (0.1) |
 
 The 1h divergence was removed from the genome (7 genes): an ablation (per-month evolution, 12 months, each rule removed in turn) showed no contribution (mean score 134.4 without it against 131.5 with it; only removing the 15m divergence lowered the score, to 122.0). Its voter and `Projected` stay available.
 
@@ -800,6 +801,28 @@ The candle volume (base asset, e.g. SOL) is already part of every `Candle`; the 
 - [ ] The spike voter opens, revokes on the broken extreme and exits on an opposite spike.
 - [ ] `any_level` divergences start from any pivot; the indicator voter emits no exit.
 - [ ] On real candles, the votes of the three volume rules equal an independent computation (OBV, mean volume, pivots).
+
+### F14 — News (Laya scores)
+
+News can move the price (SEC, interest rates, US economy, ETF flows, hacks...). Each news item is scored by **Laya** (a small local decision model: typed questions, calibrated probabilities, no text generation; Apache 2.0) and the scores feed an agent rule.
+
+**Tools** (`tools/news`, Python):
+- `fetch_news.py`: GDELT (no key, titles, rate-limited) or CoinDesk Data API (key); `import_hf_news.py`: the Hugging Face dataset `maryamfakhari/crypto-news-coindesk-2020-2025` (CoinDesk Data articles 2020-01 .. 2025-01, CC BY-NC 4.0: noncommercial use only). `--filter macro-sol` keeps the news with a macro / regulation keyword or about Solana, without sponsored content and price predictions.
+- `score_news.py`: Laya with the typed questions of `questions.json`: `market_moving` (probability that it moves the whole crypto market), `about_solana`, `direction` (bullish / bearish / neutral with probabilities), `magnitude` (0 – 2). Output: one CSV line per news item; resumable. On a CPU: about one news item per second.
+- For past data the scores are computed once, offline; the live bot will call a Laya server (later).
+
+**In the agent** (`agent::news`):
+- `read_scores`: the scores CSV (`time_ms`, `market_moving`, `about_solana`, `p_bullish`, `p_bearish`, `magnitude`, ...; quoted titles).
+- `NewsFeed` transformer: attaches to each candle the news published during it, `[open, open + timeframe)`: they are known at its close, when the decision is taken (no look-ahead).
+- `NewsVoter`: the net sentiment is the sum of `p_bullish − p_bearish` of the news whose relevance (`max(market_moving, about_solana)`) is at least `min_relevance`, over the last `window` candles. Net ≥ `threshold` → open long and exit short; ≤ −`threshold` → open short and exit long; back within ±`threshold` → revoke. It votes only when its state changes.
+- Genes (5, genome 34): news open / exit weights (0 – 5), `min_relevance` 0.3 – 0.95 (0.05), `window` 1 – 32 candles, `threshold` 0.1 – 3 (0.1).
+- `simulate_with_news(genome, candles, news, config)` (and `simulate` without news); `select::month::evolve_month` takes the news; `compare_months` / `export_months --news scores.csv`.
+
+**Acceptance criteria**
+- [ ] The scores CSV is read with quoted titles; missing columns are an error.
+- [ ] Each candle gets the news published during it, and only those.
+- [ ] The voter opens, revokes and exits on the net sentiment of the relevant news of its window.
+- [ ] In a simulation, a relevant news item opens a position at the close of the candle it was published in; an irrelevant one or no news opens nothing.
 
 ## 8. Interfaces
 - **Configuration**: none. Rules are defined in Rust code (`main.rs` or a `rules` module). Changing rules requires a rebuild.

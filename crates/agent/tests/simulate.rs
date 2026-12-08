@@ -161,3 +161,52 @@ fn errors_on_short_history_and_bad_genome() {
         Err(SimError::Invalid(_))
     ));
 }
+
+#[test]
+fn a_news_item_opens_on_the_candle_it_was_published_in() {
+    use agent::Weights;
+    use agent::news::{NewsParams, NewsScore};
+    use agent::simulate::simulate_params_with_news;
+
+    let candles = load();
+    // An agent that only listens to the news (every other weight at 0).
+    let mut p = AgentParams::decode(&[0.0; GENOME_LEN]).unwrap();
+    p.news = Weights {
+        open: dec!(5),
+        exit: dec!(5),
+    };
+    p.decision.open_threshold = dec!(1);
+    p.news_rule = NewsParams {
+        min_relevance: dec!(0.5),
+        window: 1,
+        threshold: dec!(0.5),
+    };
+    let published = Utc.with_ymd_and_hms(2026, 10, 5, 10, 7, 0).unwrap();
+    let bullish = NewsScore {
+        time: published,
+        market_moving: dec!(0.9),
+        about_solana: dec!(0.2),
+        p_bullish: dec!(0.8),
+        p_bearish: dec!(0.1),
+        magnitude: dec!(1.5),
+    };
+    let cfg = config(dec!(2), None, dec!(0));
+    let r = simulate_params_with_news(&p, &candles, &[bullish], &cfg).unwrap();
+    let first = r.account.events.first().expect("the news opens a position");
+    assert_eq!(first.kind, EventKind::Open(Side::Long));
+    // The 10:00 candle (10:00 - 10:15) holds the news: decided at its close.
+    assert_eq!(
+        first.time,
+        Utc.with_ymd_and_hms(2026, 10, 5, 10, 0, 0).unwrap()
+    );
+
+    // An irrelevant news item (relevance 0.2 < 0.5) or no news: no trade.
+    let irrelevant = NewsScore {
+        market_moving: dec!(0.2),
+        ..bullish
+    };
+    let r = simulate_params_with_news(&p, &candles, &[irrelevant], &cfg).unwrap();
+    assert_eq!(r.account.trades, 0);
+    let r = simulate_params_with_news(&p, &candles, &[], &cfg).unwrap();
+    assert_eq!(r.account.trades, 0);
+}

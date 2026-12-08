@@ -8,7 +8,8 @@
 //!                       ├─> PatternVoter (13 patterns) ─> SendVotes
 //!                       ├─> VolumeMean(N) ─> VolumeSpikeVoter(k) ─> SendVotes
 //!                       ├─> ObvEma(n) ─> EmaCrossVoter (OBV x its EMA) ─> SendVotes
-//!                       └─> Obv ─> DivergenceVoter (price / OBV, any level) ─> SendVotes
+//!                       ├─> Obv ─> DivergenceVoter (price / OBV, any level) ─> SendVotes
+//!                       └─> NewsFeed (scored news) ─> NewsVoter ─> SendVotes
 //! ```
 //!
 //! The candles are given by the caller (loaded once, e.g. from Binance or a
@@ -27,6 +28,7 @@ use rust_decimal::Decimal;
 use crate::account::{Account, AccountParams, AccountSummary};
 use crate::decision::{Decision, DecisionEvent, DecisionKind};
 use crate::genome::{AgentParams, DivergenceGenes, GenomeError};
+use crate::news::{NewsFeed, NewsScore, NewsVoter};
 use crate::voters::{DivergenceVoter, EmaCrossVoter, PatternVoter, TrendVoter, VolumeSpikeVoter};
 use crate::{DecisionModifier, SendVotes, Weights};
 use trading::action::{Action, ActionContext};
@@ -142,20 +144,43 @@ pub fn history_needed(p: &AgentParams) -> usize {
     .unwrap_or(0)
 }
 
-/// Simulate the agent of `genome` on 15m `candles` (sorted, no gap).
+/// Simulate the agent of `genome` on 15m `candles` (sorted, no gap),
+/// without news.
 pub fn simulate(
     genome: &[f64],
     candles: &[Candle],
     cfg: &SimConfig,
 ) -> Result<SimResult, SimError> {
-    let params = AgentParams::decode(genome)?;
-    simulate_params(&params, candles, cfg)
+    simulate_with_news(genome, candles, &[], cfg)
 }
 
-/// Simulate the agent of `params` on 15m `candles` (sorted, no gap).
+/// Simulate the agent of `genome` on 15m `candles` with the scored `news`
+/// (sorted by time; those of the period are used).
+pub fn simulate_with_news(
+    genome: &[f64],
+    candles: &[Candle],
+    news: &[NewsScore],
+    cfg: &SimConfig,
+) -> Result<SimResult, SimError> {
+    let params = AgentParams::decode(genome)?;
+    simulate_params_with_news(&params, candles, news, cfg)
+}
+
+/// Simulate the agent of `params` on 15m `candles` (sorted, no gap),
+/// without news.
 pub fn simulate_params(
     params: &AgentParams,
     candles: &[Candle],
+    cfg: &SimConfig,
+) -> Result<SimResult, SimError> {
+    simulate_params_with_news(params, candles, &[], cfg)
+}
+
+/// Simulate the agent of `params` on 15m `candles` with the scored `news`.
+pub fn simulate_params_with_news(
+    params: &AgentParams,
+    candles: &[Candle],
+    news: &[NewsScore],
     cfg: &SimConfig,
 ) -> Result<SimResult, SimError> {
     if cfg.from >= cfg.to {
@@ -183,11 +208,18 @@ pub fn simulate_params(
         .filter(|c| c.open_time < cfg.to)
         .cloned()
         .collect();
+    // The news of the simulated candles (bootstrap included).
+    let first = items.first().map(|c| c.open_time);
 
     let shared = Arc::new(Mutex::new(account));
     let mut g = Graph::new();
     let src = g.source(MockSource::replay("agent", Timeframe::M15, items).with_bootstrap(before));
-    build(&mut g, &src, params, shared.clone())?;
+    let period: Arc<[NewsScore]> = news
+        .iter()
+        .filter(|n| first.is_some_and(|f| n.time >= f) && n.time < cfg.to)
+        .copied()
+        .collect();
+    build(&mut g, &src, params, shared.clone(), period)?;
     Executor::new(g)
         .with_clock(Clock::Simulated(DateTime::<Utc>::UNIX_EPOCH))
         .with_tick(Duration::ZERO)
@@ -277,6 +309,7 @@ fn build(
     src: &trading::graph::Output<Candle>,
     p: &AgentParams,
     account: Arc<Mutex<Account>>,
+    news: Arc<[NewsScore]>,
 ) -> Result<(), SimError> {
     let decision = g.condition(
         "decision",
@@ -327,5 +360,9 @@ fn build(
     let obv = g.transform(Obv::default(), src);
     let v = g.condition("obv-div", obv_divergence(p.obv_lookahead)?, &obv);
     g.action(send("obv-div", p.obv_div, to), &v);
+
+    let feed = g.transform(NewsFeed::new(news, Timeframe::M15.duration()), src);
+    let v = g.condition("news", NewsVoter::new(p.news_rule).map_err(invalid)?, &feed);
+    g.action(send("news", p.news, to), &v);
     Ok(())
 }

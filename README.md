@@ -149,9 +149,13 @@ Key properties:
   clears every ballot after a decision. Weights, thresholds and rule
   parameters are the genes of a later selection algorithm.
 - **Agent simulation** (crate `agent`, `simulate`): the fitness of a genome
-  (29 genes in [0, 1] decoded into the agent's parameters): the agent runs on
+  (34 genes in [0, 1] decoded into the agent's parameters): the agent runs on
   15m candles given in memory and trades a simulated futures account
   (`account::Account`); the result is the gain in %, with every trade event.
+- **News** (`tools/news`, crate `agent::news`): past crypto / macro news scored
+  offline by Laya (a small local decision model): market-moving, about Solana,
+  bullish / bearish / neutral, magnitude; the `NewsVoter` rule votes on the
+  net sentiment of the relevant news of the last candles (5 genes).
 - **Evolution** (crate `select`, `evolve`): genetic algorithm on genomes with
   any fitness: elites kept, children by crossover and rank-dependent mutation
   (little for the best, a lot for the worst), parallel evaluation, early
@@ -316,7 +320,7 @@ simulated futures account. Hand-written parameters, or any genome with
 `--genome`:
 
 ```sh
-cargo run --release --example backtest_agent -- [--days N] [--leverage L] [--stop P] [--fee F] [--genome g1,...,g29] [--events]
+cargo run --release --example backtest_agent -- [--days N] [--leverage L] [--stop P] [--fee F] [--genome g1,...,g34] [--events]
 ```
 
 **`evolve`** (crate `select`): evolves agent genomes on SOL/USDT 15m, on
@@ -465,7 +469,8 @@ crates/agent/              the multi-rule agent
   src/account.rs        simulated futures account
   src/candles.rs        candles: fetch from Binance once, CSV read / write
   src/dataset.rs        candles labelled with an agent's trades (training data)
-  src/genome.rs         genome (29 genes) <-> AgentParams
+  src/news.rs           news scores (Laya): CSV, NewsFeed transformer, NewsVoter
+  src/genome.rs         genome (34 genes) <-> AgentParams
   src/simulate.rs       simulate: the fitness of a genome
   examples/backtest_agent.rs  test agent on the futures simulation
   tests/agent.rs        votes triggering the decision in the same tick
@@ -473,6 +478,7 @@ crates/agent/              the multi-rule agent
                         against an independent computation
   tests/simulate.rs     simulations on the same candles: accounting, determinism, errors
   tests/data/           test data (Binance SOL/USDT 15m candles, CSV)
+tools/news/                Python: past news (GDELT, CoinDesk, Hugging Face) scored by Laya
 crates/select/             evolutionary search of agent genomes
   src/lib.rs            evolve: the genetic algorithm, history
   src/rng.rs            deterministic random generator (SplitMix64)
