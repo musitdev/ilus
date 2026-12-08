@@ -824,6 +824,67 @@ News can move the price (SEC, interest rates, US economy, ETF flows, hacks...). 
 - [ ] The voter opens, revokes and exits on the net sentiment of the relevant news of its window.
 - [ ] In a simulation, a relevant news item opens a position at the close of the candle it was published in; an irrelevant one or no news opens nothing.
 
+### F15 — Training features of the network
+
+The network learns to imitate the best agent of each month (imitation learning). Its inputs and targets are computed per 15m candle by `agent::features` (Rust: the live bot will use the same code, so no gap between training and serving), written by `export_months` to `OUT/YYYY-MM_features.csv`. Values are `f64` (network inputs and targets, not prices).
+
+**Inputs** (36, **past only**: the value at a candle does not change when later candles or news change):
+- price: log returns over 1, 4, 16, 96 candles; body, upper / lower wick and range in % of the open; volatility (mean absolute return over 96 candles);
+- volume: log(volume / mean of the 20 and of the 96 previous candles);
+- indicators: RSI 14 / 100; distance of the close to the EMA 9, 21, 50, 200; EMA 21 slope over 4 candles; OBV minus its EMA 20 and OBV change over 16 candles, both per candle of mean volume;
+- time: hour, weekday and day of the year as cyclic (sin, cos) pairs; weekend; US session (13:30 – 20:00 UTC, weekdays). The year itself is not an input (it would not generalise);
+- news (F14, relevance ≥ 0.5): count and net sentiment of the candle, decayed net sentiment (half-lives 16 and 96 candles);
+- current trade (of the agent, before the decision at the close of the candle): flat / long / short, unrealised P&L (price), log(1 + candles since the entry, or since the last close when flat).
+
+**Targets** (7):
+- `p_open_buy`, `p_open_sell`, `p_close_long`, `p_close_short`: **linear ramps between consecutive actions**. An open is 1 on its candle and falls linearly to 0 at the close of its trade; before it, it rises from 0 at the previous close. A close is 0 at the open of its trade, 1 on its candle, then falls to 0 at the next open; it is in the column of the side of the trade it closes (a network without position input learns when the market suits closing each side). With `--ramp K` (default 8 candles) a ramp lasts at most K candles (0 beyond); `--ramp 0`: the whole segments (then open + close of the trade's side = 1 inside a trade).
+- `gain_long`, `gain_short`: the price gain in % (minus the fees of an open and a close) of a trade opened at this close and closed at the agent's next close; `gain_mask` = 0 when there is no later close.
+- `weight`: weight of the candle in the loss, `1 + g / 5` clamped to [0.1, 5], `g` the gain (%) of the agent trade the candle belongs to (or of the next trade when flat; 1 after the last trade): profitable trades weigh more, losing ones little.
+
+**Several agents per month** (`export_months --top N --min-margin M`): the N best agents with different trades, taken from every genome the month's evolution evaluated; each is compared with the random trader **of the same rank** (the k-th best agent against the k-th best of the N random traders, the same chances of luck) and kept if its margin is at least M. When none is kept, the best one's rows are written with weight 0 (the month's candles stay available as inputs and for the backtest, without effect on the loss). One feature row per candle **and per agent** (column `agent`, 0 = the best), with that agent's position as input; the weight is multiplied by `1 + margin / 100` (at most 3). The dataset script keeps the 10 best with a positive margin.
+
+**Several assets.** Assets that move like SOL (high-beta crypto: BTC, NEAR, SUI, XLM, ETH, AVAX) multiply the training examples; the features are normalised (returns, ratios, distances in %), so the price scale does not matter. For an asset other than SOL, the relevance of a news item is its market-moving probability only (`export_months --market-news-only`): the Solana news are noise for it. `tools/dataset/build_2024.sh` fetches the 15m candles of each asset (example `fetch_candles`; December 2023 warms the indicators up) and exports the 12 months of 2024 per asset to `data/dataset-2024/<ASSET>/`.
+
+**Acceptance criteria**
+- [ ] The inputs at a candle do not depend on later candles or news.
+- [ ] The ramps follow the actions (1 on the action, 0.5 halfway, 0 at the next action), capped to K candles.
+- [ ] The gains, their mask and the weights follow the definitions above.
+
+### F16 — Training of the network
+
+`tools/train/train.py` (Python, PyTorch CPU and LightGBM) trains a network on the features of F15.
+
+- **Data**: `DATA/<ASSET>/YYYY-MM_features.csv` and the close prices of `YYYY-MM.csv`, several assets and several agents per month; the months of an (asset, agent) series are joined in time order. `--drop-inputs` removes inputs (e.g. `pos_age`); `--epoch-samples` caps the training windows per epoch.
+- **Split by month** (train / validation / test), every asset; the inputs are normalised with the mean / std of the training rows only (clipped to ±5).
+- **Baseline**: LightGBM, one model per target on the current candle (weighted; gains masked).
+- **Market-only models**: the position inputs (`pos_*`) are never given to the models: they learn when the market suits opening or closing each side; the decision uses the model's own position outside the network, so training and trading see the same inputs (with the agents' positions as inputs, the models learned the agents' state and stopped trading once on their own).
+- **TCN**: causal dilated convolutions over the last W candles → 4 ramp logits and 2 gains. Loss: soft binary cross-entropy on the ramps + Huber on the gains (scaled, masked), each candle weighted by `weight` (F15); AdamW, early stopping on the validation loss.
+- **Evaluation** on the test months: MAE and correlation per target; for each action, recall and precision of the peaks (prediction above the threshold within ±2 candles of a true action); sign accuracy of the gains; **backtest** on one market series per asset (every month): the model trades with its own position on its predictions: flat → open when an open ramp exceeds the open threshold and the predicted gain exceeds `--min-gain`; long (short) → close when `p_close_long` (`p_close_short`) exceeds the close threshold; price returns × leverage, fees per open and close; against buy and hold and 50 random traders. The **open and close thresholds** are chosen per model among `--thresholds` on the **validation** months (best mean gain), then used on the test months. The recall of an action counts only predictions in the 2 candles before or at it (no credit for reacting late).
+- **Stop-loss** in the backtests (`--stop`, default 3 %): checked on the high / low of each candle (filled at its level, or at the open on a gap), as in the agents' account; the random traders have the same stop and fees.
+- **Thresholds by rank** (`backtest.py`): the models predict low probabilities (a weak signal), so a model can instead act when its prediction is in the top q % of its own predictions on the validation months of the asset (`q_open` for the opens, `q_close` for the closes), the pair chosen on the validation months.
+- **Output**: `report.json` (settings, metrics, backtests), `tcn.pt`, `lightgbm_<target>.txt`, `norm.npz`; `backtest.py` writes `backtest_rank.json`.
+
+### F17 — Neural decision (neuroevolution)
+
+A small network replaces the weighted sum of the decision condition (F9): the rules (voters) are unchanged, the network reads their ballots and chooses the action. Its weights are evolved with the selection (F11) on many assets and months, then it is tested on months it never saw.
+
+- **`Mlp`** (`agent::neural`): inputs → `hidden` units (tanh) → 4 outputs: hold, open long, open short, close. Its weights are a genome of genes in [0, 1] mapped to [−3, 3] (`(2g − 1) × 3`); NaN or a wrong length is an error.
+- **Inputs** (37): for each of the 8 rules (`div-15m`, `ema`, `trend`, `patterns`, `spike`, `obv-cross`, `obv-div`, `news`), its open ballot (+1 long, −1 short, 0 after a revoke), `ln(1 + candles since it)`, its last exit ballot (+1 exit long, −1 exit short) and `ln(1 + candles since it)`; then the position (flat, long, short), the unrealised P&L × 10 and `ln(1 + candles in the trade)`.
+- **`NeuralDecision`** condition: receives the same vote modifiers as `Decision` (weights ignored) and `Closed` from the account. At each candle it reads the ballots **as of the previous candle** (the votes of a candle arrive during its tick, after the decision node has seen it: a delay of one candle) and chooses the largest output (on a tie the first, hold); an action that does not fit the position is a hold. The stop-loss and liquidation stay in the account.
+- **`simulate_neural(params, net, candles, news, config)`**: the rules of `params` (their weights and thresholds unused) with the network.
+- **Example `neuro`**: (1) common rules: among the best `--candidates` agents of each asset × training month of the dataset, the rule settings whose weighted agent has the best mean month score over every asset × training month; (2) evolution of the network, fitness = its mean month score over every asset × training month; (3) the network and the common weighted agent on the training, validation and test months, against buy and hold (× leverage) and random traders; results, network and rules in `--out`.
+
+**First result** (7 assets, train 2024-01 .. 09, network 37 → 16 → 4, 64 × 60 generations): mean gain on the unseen test months (2024-11, 12) +41.0 % for the network, −19.0 % for the common weighted agent, +102.9 % for buy and hold; validation (2024-10) −8.3 %, −20.9 %, −2.7 %. The network generalises better than the weighted sum but mostly follows the rises (it gains in November, loses in December).
+
+**Example `unseen`**: every agent type on a period none of them was trained on (one asset, a list of months), the whole period in one simulation and month by month: buy and hold, random traders (mean and best of 50, stop 3 %), the hand-written agent, the best agents of each month of a dataset applied to the new period (their mean and the last one), the common weighted agent and the network of a `neuro` run. `tools/train/backtest.py --data --assets --val --test` runs a trained TCN on such a period.
+
+**Unseen test** (SOL, 2025-01 .. 04, never used for training, no news available): buy and hold −44.1 %, random traders −34.1 % (mean of 50), TCN −37.9 %, mean of the 11 best agents of 2024 −66.7 %, hand-written agent −76.6 %, common weighted agent −81.4 %, neural network −89.6 %; the best agent evolved on each month itself (hindsight) +214 % to +411 % per month. No agent beats the random traders on average: the good result of the network on 2024-11 .. 12 came from a strongly rising market.
+
+**Acceptance criteria**
+- [ ] The genome maps to the weights as specified; a wrong length or NaN is an error.
+- [ ] The decision acts on the ballots of the previous candle and ignores the actions that do not fit the position.
+- [ ] In a simulation, a network following one rule opens one candle after the weighted decision with that rule alone; a network with zero weights never trades.
+
 ## 8. Interfaces
 - **Configuration**: none. Rules are defined in Rust code (`main.rs` or a `rules` module). Changing rules requires a rebuild.
 - **CLI**: to be defined (at least: start the bot).

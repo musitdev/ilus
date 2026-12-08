@@ -1,0 +1,6 @@
+# Training of the network (tools/train). PyTorch CPU:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch
+numpy
+pandas
+lightgbm

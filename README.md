@@ -344,12 +344,35 @@ settings (leverage, fee):
 
 **`export_months`** (crate `select`): the training data of the network. Per
 month, the best agent evolved on that month; the month's candles labelled
-with its actions (`buy`, `sell`, `close_*`) and position, its trades, and a
+with its actions (`buy`, `sell`, `close_*`) and position, its trades, the
+network's features (`YYYY-MM_features.csv`: 36 inputs computed from the past
+only, the open / close ramps, the gains and weights; `--ramp K`), and a
 summary (`months.csv`: score, gain, margin over the best random trader,
 genome):
 
 ```sh
 cargo run --release -p select --example export_months -- --candles year.csv --out dataset
+```
+
+**Training data on several assets** (`tools/dataset/build_2024.sh`): SOL,
+BTC, NEAR, SUI, XLM, ETH and AVAX, the 12 months of 2024 each, the 10 best
+agents of each month that beat the random trader of the same rank (candles fetched once by
+the `fetch_candles` example, news for every asset, only the market-moving
+ones for the assets other than SOL):
+
+```sh
+tools/dataset/build_2024.sh                  # every asset, with the news scores
+ASSETS="BTC SUI" NEWS=none tools/dataset/build_2024.sh
+```
+
+**`neuro`** (crate `select`): a small network replaces the weighted sum of the
+votes (it reads the rules' ballots and chooses hold / open long / open short /
+close); its weights are evolved on every asset × training month with common
+rule settings, then it is tested on unseen months against the weighted agent,
+buy and hold and random traders:
+
+```sh
+cargo run --release -p select --example neuro -- --news tools/news/data/scores-2024.csv --out runs/neuro
 ```
 
 **`compare_months`** (crate `select`): per month, the best of N random
@@ -470,6 +493,8 @@ crates/agent/              the multi-rule agent
   src/candles.rs        candles: fetch from Binance once, CSV read / write
   src/dataset.rs        candles labelled with an agent's trades (training data)
   src/news.rs           news scores (Laya): CSV, NewsFeed transformer, NewsVoter
+  src/features.rs       network inputs (past only) and targets (ramps, gains, weights)
+  src/neural.rs         neural decision: MLP on the rules' ballots, NeuralDecision
   src/genome.rs         genome (34 genes) <-> AgentParams
   src/simulate.rs       simulate: the fitness of a genome
   examples/backtest_agent.rs  test agent on the futures simulation
@@ -479,6 +504,8 @@ crates/agent/              the multi-rule agent
   tests/simulate.rs     simulations on the same candles: accounting, determinism, errors
   tests/data/           test data (Binance SOL/USDT 15m candles, CSV)
 tools/news/                Python: past news (GDELT, CoinDesk, Hugging Face) scored by Laya
+tools/dataset/             build_2024.sh: training data of several assets (2024)
+tools/train/               Python: the network (LightGBM baseline, TCN), evaluation and backtest
 crates/select/             evolutionary search of agent genomes
   src/lib.rs            evolve: the genetic algorithm, history
   src/rng.rs            deterministic random generator (SplitMix64)
@@ -488,6 +515,8 @@ crates/select/             evolutionary search of agent genomes
   examples/evolve.rs    evolution of agents on SOL/USDT 15m (periods, cross-validation)
   examples/compare_months.rs  per month: random traders vs evolved agents
   examples/export_months.rs   training data: labelled candles per month
+  examples/neuro.rs     neuroevolution of the decision network on many assets and months
+  examples/unseen.rs    every agent type on a period none of them was trained on
 ```
 
 ---
