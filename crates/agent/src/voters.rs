@@ -8,6 +8,7 @@ use trading::candle::{Candle, CandleData};
 use trading::condition::divergence::{DivergenceKind, DivergenceParams, Pivots, RsiDivergence};
 use trading::condition::ema_rules::{EmaCross, EmaPair};
 use trading::condition::patterns::PatternCondition;
+use trading::condition::supertrend::{SupertrendCandle, SupertrendFlip};
 use trading::condition::volume::VolumeSpike;
 use trading::condition::{Condition, Signal};
 use trading::error::{ModifierError, ParameterError};
@@ -296,6 +297,38 @@ impl Condition for PatternVoter {
             return detection(TriggerEventType::Other("ballots"), vec![Ballot::Revoke]);
         }
         None
+    }
+
+    no_modifier!();
+}
+
+// -------------------------------------------------------------- supertrend
+
+/// Supertrend rule (input: candles + the Supertrend transformer).
+/// - Open: the trend turns up → long, down → short (the opposite replaces
+///   the vote).
+/// - Exit: the trend turns down → exit long, up → exit short.
+#[derive(Debug, Clone, Default)]
+pub struct SupertrendVoter {
+    flip: SupertrendFlip,
+}
+
+impl Condition for SupertrendVoter {
+    type Input = SupertrendCandle;
+    type Value = Ballots;
+    type Modifier = NoModifier;
+
+    fn warm_up(&self) -> usize {
+        self.flip.warm_up()
+    }
+
+    fn on_data(&mut self, item: Item<'_, SupertrendCandle>) -> Option<Detection<Ballots>> {
+        let d = self.flip.on_data(item)?;
+        let s = side(d.value.signal);
+        detection(
+            d.event_type,
+            vec![Ballot::Open(s), Ballot::Exit(s.opposite())],
+        )
     }
 
     no_modifier!();
@@ -633,5 +666,42 @@ mod tests {
                 (4, vec![Open(Short), Exit(Long)]),
             ]
         );
+    }
+
+    #[test]
+    fn supertrend_voter_opens_and_exits_on_changes_of_trend() {
+        use trading::transformer::supertrend::{AtrKind, Supertrend};
+        // A rise then a sharp fall then a rise: the trend turns down, then up.
+        let closes = [
+            100, 101, 102, 103, 104, 105, 106, 96, 90, 85, 80, 90, 100, 110, 120,
+        ];
+        let mut st = Supertrend::new(3, dec!(1), AtrKind::Wilder).unwrap();
+        let items: Vec<SupertrendCandle> = closes
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| {
+                let c = Decimal::from(c);
+                let data = Candle {
+                    open_time: time(i),
+                    open: c,
+                    high: c + dec!(0.5),
+                    low: c - dec!(0.5),
+                    close: c,
+                    volume: dec!(1),
+                };
+                let value = st.on_data(Item {
+                    data: &data,
+                    mode: Mode::Replay,
+                });
+                Derived { data, value }
+            })
+            .collect();
+        let out = run(&mut SupertrendVoter::default(), &items);
+        let ballots: Vec<Vec<Ballot>> = out.iter().map(|(_, b)| b.clone()).collect();
+        assert_eq!(
+            ballots,
+            vec![vec![Open(Short), Exit(Long)], vec![Open(Long), Exit(Short)]]
+        );
+        assert!(out[0].0 >= 7 && out[1].0 > out[0].0, "{out:?}");
     }
 }

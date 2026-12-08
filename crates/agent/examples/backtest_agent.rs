@@ -66,6 +66,15 @@ fn hand_params() -> AgentParams {
             window: 8,
             threshold: dec!(1),
         },
+        supertrend: Weights {
+            open: dec!(0),
+            exit: dec!(0),
+        },
+        supertrend_rule: agent::genome::SupertrendGenes {
+            timeframe: trading::source::Timeframe::H4,
+            period: 10,
+            multiplier: dec!(3),
+        },
     }
 }
 
@@ -94,7 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .map(str::trim)
                     .map(str::parse)
                     .collect::<Result<_, _>>()?;
-                if genes.len() != GENOME_LEN {
+                if genes.len() != GENOME_LEN && genes.len() != agent::genome::GENOME_LEN_V1 {
                     return Err(format!("--genome: {GENOME_LEN} genes expected").into());
                 }
                 params = AgentParams::decode(&genes)?;

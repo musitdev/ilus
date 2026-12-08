@@ -36,7 +36,7 @@ use agent::account::AccountParams;
 use agent::account::EventKind;
 use agent::candles::{fetch_binance, from_csv, to_csv};
 use agent::genome::{AgentParams, GENES, GENOME_LEN};
-use agent::simulate::{SimConfig, SimResult, history_needed, simulate};
+use agent::simulate::{SimConfig, SimResult, history_wanted, simulate};
 use chrono::{DateTime, Days, Months, NaiveDate, TimeDelta, Utc};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -296,7 +296,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Candles: every period + the longest warm-up any genome can need.
-    let warm = history_needed(&AgentParams::decode(&[1.0; GENOME_LEN])?);
+    let warm = history_wanted(&AgentParams::decode(&[1.0; GENOME_LEN])?);
     let all: Vec<&Period> = train.iter().chain(&test).collect();
     let start = all.iter().map(|p| p.from).min().ok_or("no period")?;
     let end = all.iter().map(|p| p.to).max().ok_or("no period")?;

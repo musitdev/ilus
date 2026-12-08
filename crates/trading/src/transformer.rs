@@ -12,6 +12,7 @@ pub mod combine;
 pub mod ema;
 pub mod macd;
 pub mod rsi;
+pub mod supertrend;
 pub mod trend;
 pub mod volume;
 

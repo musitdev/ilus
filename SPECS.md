@@ -956,6 +956,57 @@ A test with no drift and no selection. The candles of one asset and their **mirr
 
 **Simulation speed**: `simulate` copies only the history the indicators need before the period (4 × the minimum warm-up + 2,000 candles), not the whole series (an evolution over 84 months: 6 min instead of more than 1 h 40).
 
+### F23 — Supertrend
+
+A trend line from the average true range (implemented from this specification; no external code is copied). On each candle, with `src = (high + low) / 2`:
+1. true range = max(high − low, |high − previous close|, |low − previous close|) (high − low on the first candle);
+2. ATR over N candles: Wilder's average (seeded with the mean of the first N true ranges, then `(previous × (N − 1) + tr) / N`) or a simple moving average;
+3. basic bands: lower = src − m × ATR, upper = src + m × ATR;
+4. final bands, tightening only while the trend holds: lower = max(basic lower, previous lower) when the previous close was above the previous lower band, else the basic lower; upper = min(basic upper, previous upper) when the previous close was below the previous upper band, else the basic upper;
+5. trend: starts up; turns up when the close breaks above the previous upper band, down when it breaks below the previous lower band;
+6. the line: the lower band in an uptrend, the upper band in a downtrend.
+
+- **`Supertrend` transformer** (`trading::transformer::supertrend`, with `Atr`): value = trend, line, bands, ATR (`None` while the ATR warms up). Prices `Decimal`.
+- **`SupertrendFlip` condition**: a buy when the trend turns up, a sell when it turns down (not on the first value).
+- **`SupertrendVoter`** (agent): open in the new trend's direction, exit the opposite side.
+- **Example `supertrend`**: through the graph (candles → Supertrend → condition → account), always in the market (a signal reverses the position), leverage, fees, optional stop-loss; per year and over the whole period, against buy and hold, on the real candles and their mirror; timeframes 15m / 1h / 4h / 1d (15m candles aggregated).
+
+**Result** (SOL 2021 .. 2025-10, ATR 10 Wilder × 3, the usual defaults, fee 0.05 %): at 2x, liquidations by daily gaps; 15m and 1h lose everything (hundreds of reversals a year: fees and whipsaws). At 1x, 4h: +171 % real, +184 % mirror (buy and hold −99 % on the mirror); 1d: +59,244 % real (the 2021 bull), +165 % mirror. A trend-following edge on long horizons (trends of weeks), positive both ways, but irregular (2021 and 2024 losing at 4h).
+
+**In the agent's genome**: 5 genes appended (39): `supertrend.open_weight`, `supertrend.exit_weight`, `supertrend.timeframe` (15m / 1h / 4h / 1d), `supertrend.period` (5 – 50), `supertrend.multiplier` (1 – 6, step 0.25); Wilder ATR. `SupertrendOn` aggregates the 15m candles (complete periods) and updates the Supertrend once per completed candle; its signal comes on the 15m candle closing the period. The rule is wired only when one of its weights is not 0. Its history (up to 54 days at 1 d, ATR 50) is wanted (`history_wanted`, used by the evaluations) but not required: with less, it starts voting later. Genomes of 34 genes (before) still decode, with the Supertrend off; the neural decision (F17) ignores it (its inputs are unchanged).
+
+**Ablation** (example `supertrend_ablation`, crate `advisor`): 51 months of SOL 2021-01 .. 2025-09, real + mirrored, 3 folds; per fold two agents evolved on the other months with the same seed and budget (48 × 40), with the Supertrend genes and with their weights forced to 0; tested on the unseen months (102 month runs), at 2x, fee 0.05 %.
+
+| fitness | with Supertrend | without | Supertrend alone (4 h, 10 × 3) | with − without (95 %) |
+|---|---|---|---|---|
+| month score | −7.6 % (median −14.4 %, 32 % winning) | −15.2 % (−24.9 %, 28 %) | +5.8 % (−1.9 %, 47 %) | +7.6 [−4.5, +19.8] |
+| month log gain | −4.9 % (−12.9 %, 40 %) | +2.4 % (−7.8 %, 40 %) | +5.8 % | −7.4 [−17.9, +3.2] |
+
+No measurable improvement: the gap changes sign with the fitness and its interval contains 0. The evolution uses the Supertrend (weights up to 5, 4 h / 1 d chosen) but the evolved agents do worse than the fixed Supertrend alone (−13.4 [−25.3, −1.5] and −10.8 [−21.6, −0.0] points per month): the search over 39 genes on monthly scores overfits the training months. The Supertrend alone has a positive mean (a few large trend months) but a negative median.
+
+**Acceptance criteria**
+- [ ] The Supertrend of a longer timeframe on 15m candles equals the Supertrend of the aggregated candles, updated once per completed candle.
+- [ ] Genomes of 34 genes decode with the Supertrend off; an agent with only the Supertrend opens on its changes of trend, on the candle closing the period; with weights 0 it never trades.
+- [ ] True range and ATR (Wilder, simple) as specified; the bands tighten only while the trend holds; the trend flips on a break of the previous band.
+- [ ] The condition signals the changes of trend only; the voter opens the new side and exits the other.
+
+### F24 — Our rules on long timeframes
+
+Do the agent's rules (Supertrend off) trade better on 4 h or 1 d candles? `advisor::segments::aggregate` builds candles of N minutes from the 15m ones (periods aligned on UTC, complete ones only); the agent runs on them unchanged (every period of a rule then counted in those candles). Example `timeframe_eval` (crate `advisor`): segments of `--months` calendar months, real + mirrored, shuffled into 3 folds; per fold and timeframe an agent evolved on the other segments (48 × 40, the same seed, fitness the mean log gain: no activity requirement), tested on the fold; the same segments for every timeframe (after the history of the slowest agent at 1 d); reference: the Supertrend alone on the same candles (ATR 10 × 3). 2x, fee 0.05 %, SOL.
+
+Mean log gain per segment on the unseen segments, real + mirrored, with its 95 % interval:
+
+| timeframe | 1-month segments (48): evolved agent | Supertrend alone | 3-month segments (15): evolved agent | Supertrend alone |
+|---|---|---|---|---|
+| 15m | −4.5 [−12.3, +3.3] | −22.6 [−29.7, −15.4] | +16.3 [−1.6, +34.2] | −52.6 [−74.6, −30.6] |
+| 4h | −3.7 [−10.4, +3.1] | +1.9 [−4.6, +8.3] | −21.1 [−42.3, +0.1] | +8.1 [−8.1, +24.4] |
+| 1d | −5.8 [−12.7, +1.2] | +4.2 [−0.2, +8.7] | −19.7 [−33.3, −6.0] | +12.0 [−1.1, +25.1] |
+
+Our rules do not trade better on long timeframes: at 4 h and 1 d the evolved agents are not better than at 15m, and worse on 3-month segments (1 d significantly negative). The Supertrend alone keeps its positive sign at 4 h and 1 d (both ways, real and mirrored) without reaching significance. The 15m agent on 3-month segments (+16.3) was the only near-significant positive result; **not confirmed**: the same test (15m, 3-month segments) with seeds 2, 3, 4 on SOL gives −33.0 [−56.6, −9.3], −19.4 [−37.1, −1.7], −0.3 [−16.5, +16.0], and with seed 1 on BTC −18.4 [−36.4, −0.4], ETH −20.4 [−43.4, +2.5], AVAX −24.0 [−52.3, +4.3], NEAR −15.6 [−35.9, +4.8], XLM −50.7 [−73.5, −27.9] (full histories 2020-08 .. 2025-10 fetched with `fetch_candles`): 8 runs out of 8 negative, 5 significantly. The +16.3 was the luck of one seed.
+
+**Acceptance criteria**
+- [ ] `aggregate` builds the complete, clock-aligned periods only (open of the first candle, extremes, close of the last, summed volume).
+
 ## 8. Interfaces
 - **Configuration**: none. Rules are defined in Rust code (`main.rs` or a `rules` module). Changing rules requires a rebuild.
 - **CLI**: to be defined (at least: start the bot).

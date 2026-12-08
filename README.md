@@ -491,6 +491,7 @@ crates/trading/            the engine (lib name `trading`)
     transformer/combine.rs    combined transformer and adapters
     transformer/trend.rs      trend (close vs EMA)
     transformer/volume.rs     volume mean, OBV, OBV + EMA
+    transformer/supertrend.rs Supertrend (ATR bands, trend)
     transformer/chart.rs chart transformer + window (feature `chart`)
     condition.rs        Condition trait
     condition/divergence.rs  RSI divergence condition
@@ -499,6 +500,7 @@ crates/trading/            the engine (lib name `trading`)
     condition/filter.rs      trend filter
     condition/projected.rs   condition on a part of the input (other timeframe)
     condition/volume.rs      volume spike
+    condition/supertrend.rs  Supertrend changes of trend (buy / sell)
     trigger.rs          Detection, TriggerEvent
     action.rs           Action trait, ActionContext, Alert
     modifier.rs         modifiers and handles
@@ -521,6 +523,7 @@ crates/agent/              the multi-rule agent
   src/genome.rs         genome (34 genes) <-> AgentParams
   src/simulate.rs       simulate: the fitness of a genome
   examples/backtest_agent.rs  test agent on the futures simulation
+  examples/supertrend.rs      Supertrend backtest (real and mirror, per year, timeframes)
   tests/agent.rs        votes triggering the decision in the same tick
   tests/agent_votes.rs  agent on 2 months of real SOL/USDT 15m candles: every vote checked
                         against an independent computation
@@ -538,6 +541,8 @@ crates/advisor/            trade advisor (direction probability, expected moves,
   examples/neutral_eval.rs    every method on the neutral set (overall and per class)
   examples/mirror_eval.rs     real + mirrored months, cross-validated: the fairest direction test
   examples/bull_bear.rs       agent + advisor trained on real + mirror, tested on a real bull and bear
+  examples/supertrend_ablation.rs  agents evolved with / without the Supertrend genes, cross-validated
+  examples/timeframe_eval.rs  agents evolved on 15m / 4h / 1d candles, cross-validated
 tools/news/                Python: past news (GDELT, CoinDesk, Hugging Face) scored by Laya
 tools/dataset/             build_2024.sh: training data of several assets (2024)
 tools/train/               Python: the network (LightGBM baseline, TCN), evaluation and backtest

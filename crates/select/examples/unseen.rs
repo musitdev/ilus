@@ -21,7 +21,7 @@ use agent::Weights;
 use agent::account::{AccountParams, AccountSummary, EventKind};
 use agent::candles::from_csv;
 use agent::decision::DecisionParams;
-use agent::genome::{AgentParams, DivergenceGenes, GENOME_LEN};
+use agent::genome::{AgentParams, DivergenceGenes};
 use agent::neural::Mlp;
 use agent::news::{NewsParams, NewsScore, read_scores};
 use agent::simulate::{SimConfig, SimResult, simulate_neural, simulate_params_with_news};
@@ -73,6 +73,15 @@ fn hand_params() -> AgentParams {
             min_relevance: dec!(0.6),
             window: 8,
             threshold: dec!(1),
+        },
+        supertrend: Weights {
+            open: dec!(0),
+            exit: dec!(0),
+        },
+        supertrend_rule: agent::genome::SupertrendGenes {
+            timeframe: trading::source::Timeframe::H4,
+            period: 10,
+            multiplier: dec!(3),
         },
     }
 }
@@ -150,10 +159,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or(format!("months.csv: no {n}"))
         };
         let (cm, ca, first) = (col("month")?, col("agent")?, col("evaluations")? + 1);
+        // Genomes written before the Supertrend have fewer genes.
+        let genes = header[first..]
+            .iter()
+            .take_while(|h| agent::genome::GENES.iter().any(|g| g.name == **h))
+            .count();
         for line in lines {
             let f: Vec<&str> = line.split(',').collect();
             if f.get(ca) == Some(&"0") {
-                let g: Vec<f64> = f[first..first + GENOME_LEN]
+                let g: Vec<f64> = f[first..first + genes]
                     .iter()
                     .map(|x| x.parse().unwrap_or(0.5))
                     .collect();

@@ -30,7 +30,9 @@ use crate::decision::{Decision, DecisionEvent, DecisionKind};
 use crate::genome::{AgentParams, DivergenceGenes, GenomeError};
 use crate::neural::{Mlp, NeuralDecision};
 use crate::news::{NewsFeed, NewsScore, NewsVoter};
-use crate::voters::{DivergenceVoter, EmaCrossVoter, PatternVoter, TrendVoter, VolumeSpikeVoter};
+use crate::voters::{
+    DivergenceVoter, EmaCrossVoter, PatternVoter, SupertrendVoter, TrendVoter, VolumeSpikeVoter,
+};
 use crate::{DecisionModifier, SendVotes, Weights};
 use trading::action::{Action, ActionContext};
 use trading::candle::Candle;
@@ -47,6 +49,7 @@ use trading::source::mock::MockSource;
 use trading::transformer::combine::Combine;
 use trading::transformer::ema::Ema;
 use trading::transformer::rsi::Rsi;
+use trading::transformer::supertrend::{AtrKind, Supertrend, SupertrendOn};
 use trading::transformer::trend::Trend;
 use trading::transformer::volume::{Obv, ObvEma, VolumeMean};
 use trading::trigger::TriggerEvent;
@@ -148,6 +151,24 @@ pub fn history_needed(p: &AgentParams) -> usize {
     .into_iter()
     .max()
     .unwrap_or(0)
+}
+
+/// Candles wanted before `from`: [`history_needed`], and those of the
+/// Supertrend of a long timeframe (up to 54 days at 1 d, ATR 50). The
+/// latter are not required: with less history the Supertrend starts voting
+/// later.
+pub fn history_wanted(p: &AgentParams) -> usize {
+    history_needed(p).max(supertrend_warm_up(p))
+}
+
+/// 15m candles before the Supertrend gives its first value (0 when off).
+fn supertrend_warm_up(p: &AgentParams) -> usize {
+    if p.supertrend.open.is_zero() && p.supertrend.exit.is_zero() {
+        return 0;
+    }
+    let ratio = p.supertrend_rule.timeframe.duration().num_minutes() / 15;
+    // The ATR, the first band, a flip; plus an aligned period.
+    (p.supertrend_rule.period + 3) * usize::try_from(ratio.max(1)).unwrap_or(1) + 96
 }
 
 /// Simulate the agent of `genome` on 15m `candles` (sorted, no gap),
@@ -257,7 +278,9 @@ where
     // Only the history the indicators need (with a margin for them to
     // converge), not the whole series: a simulation of one month does not
     // copy years of candles.
-    let warm = (needed * 4 + WARM_MARGIN).min(start);
+    let warm = (needed * 4 + WARM_MARGIN)
+        .max(supertrend_warm_up(params))
+        .min(start);
     let before = warm;
     let items: Vec<Candle> = candles[start - warm..end].to_vec();
     // The news of the simulated candles (bootstrap included).
@@ -412,6 +435,18 @@ where
     let obv = g.transform(Obv::default(), src);
     let v = g.condition("obv-div", obv_divergence(p.obv_lookahead)?, &obv);
     g.action(send("obv-div", p.obv_div, to), &v);
+
+    // The Supertrend (spec F23), when it has a weight.
+    if !(p.supertrend.open.is_zero() && p.supertrend.exit.is_zero()) {
+        let r = &p.supertrend_rule;
+        let st = Supertrend::new(r.period, r.multiplier, AtrKind::Wilder).map_err(invalid)?;
+        let st = g.transform(
+            SupertrendOn::new(Timeframe::M15, r.timeframe, st).map_err(invalid)?,
+            src,
+        );
+        let v = g.condition("supertrend", SupertrendVoter::default(), &st);
+        g.action(send("supertrend", p.supertrend, to), &v);
+    }
 
     let feed = g.transform(NewsFeed::new(news, Timeframe::M15.duration()), src);
     let v = g.condition("news", NewsVoter::new(p.news_rule).map_err(invalid)?, &feed);

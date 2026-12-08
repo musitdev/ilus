@@ -25,7 +25,7 @@ use std::path::PathBuf;
 
 use agent::account::{AccountParams, EventKind};
 use agent::candles::from_csv;
-use agent::genome::{AgentParams, GENOME_LEN};
+use agent::genome::AgentParams;
 use agent::neural::Mlp;
 use agent::news::{NewsScore, read_scores};
 use agent::simulate::{SimConfig, SimResult, simulate_neural, simulate_params_with_news};
@@ -222,11 +222,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or(format!("months.csv: no {n}"))
         };
         let (cm, ca, first_gene) = (col("month")?, col("agent")?, col("evaluations")? + 1);
+        // Genomes written before the Supertrend have fewer genes.
+        let genes = header[first_gene..]
+            .iter()
+            .take_while(|h| agent::genome::GENES.iter().any(|g| g.name == **h))
+            .count();
         for line in lines {
             let f: Vec<&str> = line.split(',').collect();
             let agent: usize = f.get(ca).and_then(|x| x.parse().ok()).unwrap_or(usize::MAX);
             if agent < candidates && f.get(cm).is_some_and(|mo| train_m.iter().any(|t| t == mo)) {
-                let g: Vec<f64> = f[first_gene..first_gene + GENOME_LEN]
+                let g: Vec<f64> = f[first_gene..first_gene + genes]
                     .iter()
                     .map(|x| x.parse().unwrap_or(0.5))
                     .collect();
